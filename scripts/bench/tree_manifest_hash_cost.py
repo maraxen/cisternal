@@ -139,6 +139,9 @@ def main() -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
+    results_path = os.environ.get("BTH_RESULTS_PATH")
+    if results_path:
+        Path(results_path).write_text(json.dumps(result))
     ok = (agree == args.n_files and edit_detected and crlf_filter_differs
           and crlf_raw_matches_python and not in_repo)
     return 0 if ok else 1

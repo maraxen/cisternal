@@ -4,19 +4,31 @@ description = "Pre-registration for the tree-manifest design in the debt-2060 sp
 task_id = "260929_sidecar-verify-2060"
 
 [outcomes.pass]
-condition = "python_vs_git_agree == n_files AND one_byte_edit_detected AND crlf_filtered_differs_from_no_filters AND crlf_no_filters_matches_python AND NOT tree_inside_git_repo AND min(seconds_python_blob_sha1, seconds_git_hash_object_batched) < 2.0"
+decision = "hash per capture in pure Python is cheap enough; no Rust port needed for this path"
+condition = "python_vs_git_agree = n_files AND one_byte_edit_detected AND crlf_filtered_differs_from_no_filters AND crlf_no_filters_matches_python AND NOT tree_inside_git_repo AND least(seconds_python_blob_sha1, seconds_git_hash_object_batched) < 2.0"
 reasoning = "Positive control (agreement) plus two negative controls that must fire; the tree must genuinely be outside a repo; and verification must be cheap enough to run once per bathos run capture"
 is_residual = false
 
 [outcomes.marginal]
-condition = "all controls pass but min(seconds) is between 2.0 and 10.0"
+decision = "add stat-based short-circuit caching before considering Rust"
+condition = "python_vs_git_agree = n_files AND one_byte_edit_detected AND crlf_filtered_differs_from_no_filters AND crlf_no_filters_matches_python AND NOT tree_inside_git_repo AND least(seconds_python_blob_sha1, seconds_git_hash_object_batched) >= 2.0 AND least(seconds_python_blob_sha1, seconds_git_hash_object_batched) < 10.0"
 reasoning = "Correct but expensive: verify() would need caching (e.g. stat-based short-circuit) before it can run on every capture"
 is_residual = false
 
 [outcomes.fail]
-condition = "any control fails, or the tree is inside a git repo, or min(seconds) >= 10.0"
+decision = "fix the instrument, or investigate a Rust/batched hasher for this path"
+condition = "python_vs_git_agree <> n_files OR NOT one_byte_edit_detected OR NOT crlf_filtered_differs_from_no_filters OR NOT crlf_no_filters_matches_python OR tree_inside_git_repo OR least(seconds_python_blob_sha1, seconds_git_hash_object_batched) >= 10.0"
 reasoning = "Either the instrument is wrong (hashes disagree / a negative control does not fire) or hashing is too slow to run per capture"
 is_residual = true
 
 [result_schema]
-fields = ["n_files", "total_bytes", "tree_inside_git_repo", "python_vs_git_agree", "one_byte_edit_detected", "crlf_filtered_differs_from_no_filters", "crlf_no_filters_matches_python", "seconds_python_blob_sha1", "seconds_git_hash_object_batched", "git_version"]
+n_files = "int"
+total_bytes = "int"
+tree_inside_git_repo = "bool"
+python_vs_git_agree = "int"
+one_byte_edit_detected = "bool"
+crlf_filtered_differs_from_no_filters = "bool"
+crlf_no_filters_matches_python = "bool"
+seconds_python_blob_sha1 = "float"
+seconds_git_hash_object_batched = "float"
+git_version = "str"
