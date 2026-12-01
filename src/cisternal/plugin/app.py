@@ -38,6 +38,7 @@ import logging
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -51,6 +52,24 @@ _log = logging.getLogger("cisternal.plugin")
 # Surfaces `plugin install`/`update` can drive end to end. Every emitter
 # surface can still be exported with `plugin export`.
 INSTALLABLE_SURFACES = ("claude", "antigravity")
+
+
+@dataclass(frozen=True)
+class PostInstallContext:
+    """Context passed to ``PluginSpec.post_install`` after ``install`` or ``update``.
+
+    surface:           target surface (e.g. ``"claude"``, ``"antigravity"``).
+    scope:             install scope (e.g. ``"user"``, ``"project"``, ``"local"``).
+    dry_run:           True when running under ``--dry-run`` (must not mutate disk).
+    require_installed: True for ``plugin update``, False for ``plugin install``.
+    spec:              the :class:`PluginSpec` whose sub-app ran.
+    """
+
+    surface: str
+    scope: str
+    dry_run: bool
+    require_installed: bool
+    spec: PluginSpec
 
 
 @dataclass(frozen=True)
@@ -71,6 +90,9 @@ class PluginSpec:
     description:  override the manifest's description.
     cli:          the command users type for this tool (e.g. ``"bth"``), used in
                   ``update-all``'s pointer back to the tool (default: ``argv[0]``).
+    post_install: optional callback invoked after ``plugin install`` / ``update``
+                  completes (or on ``--dry-run`` right before returning), receiving
+                  a :class:`PostInstallContext`.
     """
 
     name: str
@@ -83,6 +105,9 @@ class PluginSpec:
     version: str | None = None
     description: str | None = None
     cli: str | None = None
+    post_install: Callable[[PostInstallContext], None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def update_command(self, subapp: str = "plugin") -> str:
         prog = self.cli
@@ -588,10 +613,9 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                     verb = "update" if require_installed else "install (or update)"
                     print(f"bundle: {source.describe()}")
                     print(f"would {verb} {spec.name} in Antigravity via `{agy_bin} plugin install`")
-                    return
-                antigravity_install(bundle, agy_bin=agy_bin, require_installed=require_installed)
-                return
-            if dry_run:
+                else:
+                    antigravity_install(bundle, agy_bin=agy_bin, require_installed=require_installed)
+            elif dry_run:
                 from cisternal.plugin.config import (  # noqa: PLC0415
                     CONFIG_KEY,
                     GENERATED_DEFAULT,
@@ -609,24 +633,35 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                 print(f"would publish {bundle.metadata.name} into {root}/plugins/{spec.name}")
                 verb = "update" if require_installed else "install (or update)"
                 print(f"would {verb} {spec.name}@<marketplace> in Claude Code (scope={scope})")
-                return
-            root = resolve_marketplace_root(marketplace)
-            # update-all defers to this command rather than rebuilding with
-            # a different recipe (it would version from the manifest).
-            record = {
-                **source.record,
-                "plugin": spec.name,
-                "update_command": spec.update_command(name),
-            }
-            claude_install(
-                bundle,
-                record,
-                marketplace=root,
-                scope=scope,
-                claude_bin=claude_bin,
-                require_installed=require_installed,
-                prune_shadowed=prune_shadowed,
-            )
+            else:
+                root = resolve_marketplace_root(marketplace)
+                # update-all defers to this command rather than rebuilding with
+                # a different recipe (it would version from the manifest).
+                record = {
+                    **source.record,
+                    "plugin": spec.name,
+                    "update_command": spec.update_command(name),
+                }
+                claude_install(
+                    bundle,
+                    record,
+                    marketplace=root,
+                    scope=scope,
+                    claude_bin=claude_bin,
+                    require_installed=require_installed,
+                    prune_shadowed=prune_shadowed,
+                )
+
+            if spec.post_install is not None:
+                spec.post_install(
+                    PostInstallContext(
+                        surface=surface,
+                        scope=scope,
+                        dry_run=dry_run,
+                        require_installed=require_installed,
+                        spec=spec,
+                    )
+                )
         except (PluginError, ValueError, RuntimeError, OSError) as exc:
             _fail(exc)
 
