@@ -15,6 +15,9 @@ Public API:
     WriterSink         — ABC for pluggable output sinks.
     FileWriterSink     — Filesystem WriterSink (write_bundle backend).
     MemoryWriterSink   — In-memory WriterSink for tests.
+    smoke_check_hooks  — Pre-install smoke validation for bundled hooks.
+    benign_pretool_envelope — Canonical benign PreToolUse stdin payloads.
+    validate_allow_output — Validate hook allow stdout/exit codes per surface.
 """
 
 

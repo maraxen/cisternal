@@ -102,14 +102,25 @@ def publish_bundle(
     *source* as the ``cisternal-source.json`` sidecar, and merges the
     marketplace entry under the flock'd atomic read-modify-write.
     """
+    from cisternal.export.hook_smoke import smoke_check_hooks  # noqa: PLC0415
     from cisternal.export.marketplace import (  # noqa: PLC0415
         default_seed,
         merge_marketplace_entry,
         plugin_output_dir,
     )
     from cisternal.export.write import write_bundle  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
 
     versioned, files = versioned_claude_bundle(bundle)
+    if versioned.hook_specs:
+        with tempfile.TemporaryDirectory(prefix="cisternal-publish-smoke-") as tmp:
+            staged = Path(tmp) / versioned.metadata.name
+            write_bundle(files, staged)
+            problems = smoke_check_hooks(staged, "claude")
+        if problems:
+            raise RuntimeError(
+                "refusing to publish claude plugin with failing hook(s): " + "; ".join(problems)
+            )
     version = versioned.metadata.version
 
     name = versioned.metadata.name

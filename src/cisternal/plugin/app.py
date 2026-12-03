@@ -451,13 +451,16 @@ def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed:
     if require_installed and name not in _antigravity_installed(agy_bin):
         raise PluginError(f"{name} is not installed in Antigravity; run `plugin install antigravity` first")
     with tempfile.TemporaryDirectory(prefix="cisternal-agy-") as tmp:
-        staged = Path(tmp) / name
-        write_bundle(AntigravityEmitter().emit(bundle), staged)
-        problems = smoke_check_hooks(staged, "antigravity")
+        emitted = AntigravityEmitter().emit(bundle)
+        smoke_dir = Path(tmp) / "smoke"
+        write_bundle(emitted, smoke_dir)
+        problems = smoke_check_hooks(smoke_dir, "antigravity")
         if problems:
             raise PluginError(
                 "refusing to install antigravity plugin with failing hook(s): " + "; ".join(problems)
             )
+        staged = Path(tmp) / name
+        write_bundle(emitted, staged)
         _check(_cli([agy_bin, "plugin", "install", str(staged)]), f"agy plugin install {staged}")
     print(f"installed {name}@{bundle.metadata.version} in Antigravity; restart Antigravity to load it")
 
@@ -609,16 +612,13 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                 if claude_only:
                     raise PluginError(f"{', '.join(claude_only)}: Claude Code only, not antigravity")
             bundle, source = load_bundle(spec, manifest=manifest)
-            _ensure_sessions_config(bundle, dry_run=dry_run)
-            if surface == "antigravity":
-                if dry_run:
+            if dry_run:
+                _ensure_sessions_config(bundle, dry_run=True)
+                if surface == "antigravity":
                     verb = "update" if require_installed else "install (or update)"
                     print(f"bundle: {source.describe()}")
                     print(f"would {verb} {spec.name} in Antigravity via `{agy_bin} plugin install`")
                     return
-                antigravity_install(bundle, agy_bin=agy_bin, require_installed=require_installed)
-                return
-            if dry_run:
                 from cisternal.plugin.config import (  # noqa: PLC0415
                     CONFIG_KEY,
                     GENERATED_DEFAULT,
@@ -637,6 +637,11 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                 verb = "update" if require_installed else "install (or update)"
                 print(f"would {verb} {spec.name}@<marketplace> in Claude Code (scope={scope})")
                 return
+            if surface == "antigravity":
+                antigravity_install(bundle, agy_bin=agy_bin, require_installed=require_installed)
+                _ensure_sessions_config(bundle, dry_run=False)
+                return
+            _smoke_check_claude_bundle(bundle)
             root = resolve_marketplace_root(marketplace)
             # update-all defers to this command rather than rebuilding with
             # a different recipe (it would version from the manifest).
@@ -654,6 +659,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                 require_installed=require_installed,
                 prune_shadowed=prune_shadowed,
             )
+            _ensure_sessions_config(bundle, dry_run=False)
         except (PluginError, ValueError, RuntimeError, OSError) as exc:
             _fail(exc)
 

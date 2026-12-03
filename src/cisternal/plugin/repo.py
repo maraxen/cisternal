@@ -79,9 +79,29 @@ def repo_bundle_files(
 
 def write_repo_bundle(root: Path, files: dict[str, str], *, plugin_dir: str = DEFAULT_PLUGIN_DIR) -> None:
     """Write *files* under *root*, scrubbing ``<root>/<plugin_dir>`` first (no stale files)."""
+    import tempfile  # noqa: PLC0415
+
+    from cisternal.export.hook_smoke import smoke_check_hooks  # noqa: PLC0415
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
-    shutil.rmtree(root / _check_dir(plugin_dir), ignore_errors=True)
+    checked_dir = _check_dir(plugin_dir)
+    prefix = f"{checked_dir}/"
+    if f"{prefix}hooks/hooks.json" in files:
+        bundle_files = {
+            rel[len(prefix) :]: content
+            for rel, content in files.items()
+            if rel.startswith(prefix)
+        }
+        with tempfile.TemporaryDirectory(prefix="cisternal-repo-smoke-") as tmp:
+            staged = Path(tmp)
+            write_bundle(bundle_files, staged)
+            problems = smoke_check_hooks(staged, "claude")
+        if problems:
+            raise RuntimeError(
+                "refusing to write repo bundle with failing hook(s): " + "; ".join(problems)
+            )
+
+    shutil.rmtree(root / checked_dir, ignore_errors=True)
     write_bundle(files, root)
 
 
