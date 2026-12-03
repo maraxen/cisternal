@@ -24,6 +24,11 @@ from cisternal.export.antigravity import AntigravityEmitter
 from cisternal.export.claude import ClaudeEmitter
 from cisternal.export.copilot import CopilotEmitter
 from cisternal.export.cursor import CursorEmitter
+from cisternal.export.hook_smoke import (
+    benign_pretool_envelope,
+    smoke_check_hooks,
+    validate_allow_output,
+)
 from cisternal.export.jcode import JCodeEmitter
 from cisternal.export.opencode import OpenCodeEmitter
 from cisternal.export.pi import PiEmitter
@@ -48,6 +53,9 @@ __all__ = [
     "PiEmitter",
     "WriteResult",
     "WriterSink",
+    "benign_pretool_envelope",
+    "smoke_check_hooks",
+    "validate_allow_output",
     "write_bundle",
 ]
 
