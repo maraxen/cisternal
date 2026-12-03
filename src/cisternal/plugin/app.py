@@ -323,7 +323,7 @@ def _smoke_check_claude_bundle(bundle: AssetBundle) -> None:
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory(prefix="cisternal-claude-smoke-") as tmp:
-        staged = Path(tmp) / bundle.metadata.name
+        staged = Path(tmp)
         write_bundle(ClaudeEmitter().emit(bundle), staged)
         problems = smoke_check_hooks(staged, "claude")
     if problems:
@@ -341,6 +341,7 @@ def claude_install(
     claude_bin: str,
     require_installed: bool,
     prune_shadowed: bool = False,
+    _smoke_checked: bool = False,
 ) -> None:
     """Install or update in Claude Code via the shared marketplace.
 
@@ -371,8 +372,14 @@ def claude_install(
     if require_installed and not installs:
         raise PluginError(f"{plugin_id} is not installed; run `plugin install claude` first")
 
-    _smoke_check_claude_bundle(bundle)
-    result = publish_bundle(bundle, marketplace=marketplace, source=record)
+    if not _smoke_checked:
+        _smoke_check_claude_bundle(bundle)
+    result = publish_bundle(
+        bundle,
+        marketplace=marketplace,
+        source=record,
+        _smoke_checked=True,
+    )
     print(f"published {result.name}@{result.version} -> {result.out}")
     handle_shadowed([result], prune=prune_shadowed)
     if not registered:
@@ -658,6 +665,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                 claude_bin=claude_bin,
                 require_installed=require_installed,
                 prune_shadowed=prune_shadowed,
+                _smoke_checked=True,
             )
             _ensure_sessions_config(bundle, dry_run=False)
         except (PluginError, ValueError, RuntimeError, OSError) as exc:

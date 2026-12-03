@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import json
 import os
-import posixpath
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -27,6 +27,32 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _SHELL_META_CHARS = frozenset(";|&<>\n")
 _BUNDLED_PATH_MARKERS = ("./scripts/", "hooks/scripts/", ".cursor/hooks/")
 _AMBIENT_SURFACE_EXACT = frozenset({"CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "PLUGIN_DATA"})
+_FORBIDDEN_ENV_KEYS = frozenset({
+    "PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "BASH_ENV",
+    "ENV",
+    "NODE_OPTIONS",
+    "PERL5OPT",
+    "RUBYOPT",
+    "IFS",
+    "CLAUDE_PLUGIN_ROOT",
+    "PLUGIN_ROOT",
+    "PLUGIN_DATA",
+})
+_FORBIDDEN_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON", "BASH_FUNC_")
+
+
+def _is_forbidden_env_key(key: str) -> bool:
+    upper = key.upper()
+    return (
+        key in _FORBIDDEN_ENV_KEYS
+        or upper in _FORBIDDEN_ENV_KEYS
+        or any(upper.startswith(prefix) for prefix in _FORBIDDEN_ENV_PREFIXES)
+    )
 
 
 def _matches_matcher(matcher: str, tool_name: str) -> bool:
@@ -44,10 +70,9 @@ def _sample_tool_for_matcher(matcher: str, default_tool: str) -> str:
     if _matches_matcher(matcher, default_tool):
         return default_tool
     branch = matcher.split("|", 1)[0].strip()
-    if branch.startswith("^"):
-        branch = branch[1:]
-    if branch.endswith("$"):
-        branch = branch[:-1]
+    branch = branch.lstrip("^(").rstrip("$)")
+    if branch.endswith(".*") or branch.endswith(".+"):
+        branch = branch[:-2] + "sample"
     return branch or default_tool
 
 
@@ -55,6 +80,7 @@ def benign_pretool_envelope(
     surface: str,
     matcher: str,
     *,
+    event: str | None = None,
     cwd: str = "/tmp",
 ) -> dict[str, Any]:
     """Return a canonical benign PreToolUse stdin payload for *surface*."""
@@ -62,7 +88,10 @@ def benign_pretool_envelope(
         raise ValueError(f"unsupported smoke-check surface: {surface!r}")
 
     if surface == "antigravity":
-        tool = _sample_tool_for_matcher(matcher, "run_command")
+        if _matches_matcher(matcher, "run_command") or _matches_matcher(matcher, "Bash"):
+            tool = "run_command"
+        else:
+            tool = _sample_tool_for_matcher(matcher, "run_command")
         args = {"CommandLine": "echo ok"} if tool == "run_command" else {}
         return {
             "hookEventName": "PreToolUse",
@@ -72,7 +101,13 @@ def benign_pretool_envelope(
         }
 
     if surface == "cursor":
-        if _matches_matcher(matcher, "beforeShellExecution") or _matches_matcher(matcher, "Shell"):
+        is_before_shell = (
+            event == "beforeShellExecution"
+            or _matches_matcher(matcher, "beforeShellExecution")
+            or _matches_matcher(matcher, "Shell")
+            or _matches_matcher(matcher, "Bash")
+        )
+        if is_before_shell:
             return {
                 "hook_event_name": "beforeShellExecution",
                 "command": "echo ok",
@@ -181,9 +216,9 @@ def validate_allow_output(
 def _iter_pretool_commands(
     hooks_doc: dict[str, Any],
     surface: str,
-) -> tuple[list[tuple[str, str]], list[str]]:
-    """Extract (matcher, command) pairs and format errors from hooks.json."""
-    commands: list[tuple[str, str]] = []
+) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Extract (event_name, matcher, command) triples and format errors from hooks.json."""
+    commands: list[tuple[str, str, str]] = []
     errors: list[str] = []
 
     if surface == "cursor":
@@ -203,10 +238,11 @@ def _iter_pretool_commands(
                 if not isinstance(entry, dict):
                     errors.append(f"hooks.json: invalid entry in {event_key}")
                     continue
-                matcher = str(entry.get("matcher") or "")
+                raw_matcher = entry.get("matcher") or ""
+                matcher = str(raw_matcher) if isinstance(raw_matcher, str) else ""
                 cmd = entry.get("command")
                 if isinstance(cmd, str) and cmd.strip():
-                    commands.append((matcher, cmd.strip()))
+                    commands.append((event_key, matcher, cmd.strip()))
         return commands, errors
 
     entries: list[Any] = []
@@ -255,7 +291,7 @@ def _iter_pretool_commands(
             if hook.get("type", "command") == "command":
                 cmd = hook.get("command")
                 if isinstance(cmd, str) and cmd.strip():
-                    commands.append((matcher_str, cmd.strip()))
+                    commands.append(("PreToolUse", matcher_str, cmd.strip()))
     return commands, errors
 
 
@@ -348,9 +384,35 @@ def _resolve_contained_script(
     except (OSError, ValueError) as exc:
         return None, f"{rel_script}: invalid bundled script path ({exc})"
 
-    if not script_path.is_relative_to(allowed_resolved) or not script_path.is_file():
-        return None, f"{rel_script}: bundled hook script does not exist inside {allowed_dir}"
+    if not (
+        allowed_resolved.is_relative_to(root_resolved)
+        and script_path.is_relative_to(allowed_resolved)
+        and script_path.is_relative_to(root_resolved)
+        and script_path.is_file()
+    ):
+        return None, f"{rel_script}: bundled hook script escapes or is missing from {allowed_dir}"
     return script_path, None
+
+
+def _expand_trailing_args(args: list[str], root_resolved: Path, surface: str) -> list[str]:
+    root_str = str(root_resolved)
+    if surface == "claude":
+        pairs = (("${CLAUDE_PLUGIN_ROOT}", root_str), ("$CLAUDE_PLUGIN_ROOT", root_str))
+    elif surface == "antigravity":
+        pairs = (
+            ("${PLUGIN_ROOT}", root_str),
+            ("$PLUGIN_ROOT", root_str),
+            ("${PLUGIN_DATA}", root_str),
+            ("$PLUGIN_DATA", root_str),
+        )
+    else:
+        return list(args)
+    out: list[str] = []
+    for tok in args:
+        for placeholder, val in pairs:
+            tok = tok.replace(placeholder, val)
+        out.append(tok)
+    return out
 
 
 def _parse_hook_invocation(
@@ -383,7 +445,7 @@ def _parse_hook_invocation(
 
     idx = 0
     inline_env: dict[str, str] = {}
-    if idx < len(tokens) and posixpath.basename(tokens[idx]) == "env":
+    if idx < len(tokens) and tokens[idx] == "env":
         idx += 1
         if idx < len(tokens) and tokens[idx].startswith("-"):
             if mentions:
@@ -391,12 +453,18 @@ def _parse_hook_invocation(
             return None, {}, None, None
     while idx < len(tokens) and _ENV_ASSIGN_RE.match(tokens[idx]):
         k, v = tokens[idx].split("=", 1)
+        if _is_forbidden_env_key(k):
+            if mentions:
+                return None, {}, command, f"disallowed environment override {k!r} in bundled hook command"
+            return None, {}, None, None
         inline_env[k] = v
         idx += 1
 
     argv = tokens[idx:]
     if not argv:
         return (None, {}, command, "empty bundled hook command") if mentions else (None, {}, None, None)
+
+    root_resolved = bundle_dir.resolve()
 
     prog_rel, prog_err = _match_bundled_rel(argv[0], surface)
     if prog_err is not None:
@@ -407,9 +475,10 @@ def _parse_hook_invocation(
             return None, {}, prog_rel, res_err
         if not os.access(script_path, os.X_OK):
             return None, {}, prog_rel, f"{prog_rel}: script is not executable (missing +x or #! shebang)"
-        return [str(script_path), *argv[1:]], inline_env, prog_rel, None
+        extra_args = _expand_trailing_args(argv[1:], root_resolved, surface)
+        return [str(script_path), *extra_args], inline_env, prog_rel, None
 
-    if posixpath.basename(argv[0]) in _INTERPRETER_CMDS and len(argv) >= 2 and not argv[1].startswith("-"):
+    if argv[0] in _INTERPRETER_CMDS and len(argv) >= 2 and not argv[1].startswith("-"):
         arg_rel, arg_err = _match_bundled_rel(argv[1], surface)
         if arg_err is not None:
             return None, {}, argv[1], arg_err
@@ -417,7 +486,11 @@ def _parse_hook_invocation(
             script_path, res_err = _resolve_contained_script(arg_rel, bundle_dir, surface)
             if res_err is not None or script_path is None:
                 return None, {}, arg_rel, res_err
-            return [argv[0], str(script_path), *argv[2:]], inline_env, arg_rel, None
+            interp_path = shutil.which(argv[0], path=os.environ.get("PATH"))
+            if interp_path is None:
+                return None, {}, arg_rel, f"{argv[0]!r} interpreter not found on host PATH"
+            extra_args = _expand_trailing_args(argv[2:], root_resolved, surface)
+            return [interp_path, str(script_path), *extra_args], inline_env, arg_rel, None
 
     if mentions:
         return (
@@ -519,7 +592,7 @@ def smoke_check_hooks(
     root_resolved = bundle_dir.resolve()
     with tempfile.TemporaryDirectory(prefix="cisternal-smoke-cwd-") as workspace_tmp:
         run_cwd = root_resolved if surface == "antigravity" else Path(workspace_tmp).resolve()
-        for matcher, cmd in commands:
+        for event_name, matcher, cmd in commands:
             exec_argv, inline_env, label, err = _parse_hook_invocation(cmd, bundle_dir, surface)
             if err is not None:
                 problems.append(err)
@@ -528,7 +601,9 @@ def smoke_check_hooks(
                 continue
 
             env = _build_hook_env(surface, root_resolved, inline_env)
-            envelope = json.dumps(benign_pretool_envelope(surface, matcher, cwd=str(run_cwd)))
+            envelope = json.dumps(
+                benign_pretool_envelope(surface, matcher, event=event_name, cwd=str(run_cwd))
+            )
             try:
                 rc, stdout, stderr = _run_hook_process(
                     exec_argv,

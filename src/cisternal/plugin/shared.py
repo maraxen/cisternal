@@ -93,6 +93,7 @@ def publish_bundle(
     *,
     marketplace: Path,
     source: dict[str, Any],
+    _smoke_checked: bool = False,
 ) -> PublishResult:
     """Emit *bundle* for Claude into ``<marketplace>/plugins/<name>/`` and list it.
 
@@ -112,9 +113,9 @@ def publish_bundle(
     import tempfile  # noqa: PLC0415
 
     versioned, files = versioned_claude_bundle(bundle)
-    if versioned.hook_specs:
+    if versioned.hook_specs and not _smoke_checked:
         with tempfile.TemporaryDirectory(prefix="cisternal-publish-smoke-") as tmp:
-            staged = Path(tmp) / versioned.metadata.name
+            staged = Path(tmp)
             write_bundle(files, staged)
             problems = smoke_check_hooks(staged, "claude")
         if problems:

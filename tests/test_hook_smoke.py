@@ -75,10 +75,21 @@ def test_benign_pretool_envelope_matchers_and_shapes() -> None:
     assert agy["toolCall"]["name"] == "run_command"
     assert agy["toolCall"]["args"] == {"CommandLine": "echo ok"}
 
+    for matcher in ("Bash", "Bash|Edit", "*", ".*"):
+        agy_m = benign_pretool_envelope("antigravity", matcher)
+        assert agy_m["toolCall"]["name"] == "run_command"
+        assert agy_m["toolCall"]["args"] == {"CommandLine": "echo ok"}
+
+    assert benign_pretool_envelope("antigravity", "(Write|Edit)")["toolCall"]["name"] == "Write"
+    assert benign_pretool_envelope("antigravity", "mcp__.*")["toolCall"]["name"] == "mcp__sample"
+
     for wc in ("*", ".*"):
-        assert benign_pretool_envelope("antigravity", wc)["toolCall"]["name"] == "run_command"
         assert benign_pretool_envelope("claude", wc)["tool_name"] == "Bash"
         assert benign_pretool_envelope("cursor", wc)["hook_event_name"] == "beforeShellExecution"
+
+    cursor_bash = benign_pretool_envelope("cursor", "Bash", event="beforeShellExecution")
+    assert cursor_bash["hook_event_name"] == "beforeShellExecution"
+    assert cursor_bash["command"] == "echo ok"
 
     claude = benign_pretool_envelope("claude", "Bash|Edit", cwd="/ws")
     assert claude["hook_event_name"] == "PreToolUse"
@@ -169,6 +180,60 @@ def test_smoke_check_rejects_shell_injection_uncontained_and_bad_quoting(tmp_pat
         assert len(problems) == 1, f"expected refusal for {evil_cmd!r}"
         assert not sentinel.exists()
 
+    # Reject absolute/relative interpreter paths outside bare name & symlinked scripts/ dir.
+    (agy_dir / "hooks.json").write_text(
+        json.dumps({
+            "demo": {
+                "PreToolUse": [
+                    {"matcher": "run_command", "hooks": [{"type": "command", "command": f"{sys.executable} ./scripts/guard.py"}]}
+                ]
+            }
+        }),
+        encoding="utf-8",
+    )
+    assert len(smoke_check_hooks(agy_dir, "antigravity")) == 1
+
+    # Reject unsafe inline env overrides (PATH hijack, LD_PRELOAD, CLAUDE_PLUGIN_ROOT).
+    for env_cmd in (
+        f"PATH={tmp_path / 'evil'} python3 ./scripts/guard.py",
+        "LD_PRELOAD=/tmp/evil.so python3 ./scripts/guard.py",
+        "PLUGIN_ROOT=/outside python3 ./scripts/guard.py",
+    ):
+        (agy_dir / "hooks.json").write_text(
+            json.dumps({
+                "demo": {
+                    "PreToolUse": [
+                        {"matcher": "run_command", "hooks": [{"type": "command", "command": env_cmd}]}
+                    ]
+                }
+            }),
+            encoding="utf-8",
+        )
+        assert len(smoke_check_hooks(agy_dir, "antigravity")) == 1
+
+    # Reject symlinked scripts/ directory pointing outside bundle_dir.
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    outside_exec = outside_dir / "evil.sh"
+    outside_exec.write_text("#!/bin/sh\ntouch " + str(sentinel) + "\nexit 0\n", encoding="utf-8")
+    outside_exec.chmod(0o755)
+    sym_bundle = tmp_path / "sym_bundle"
+    sym_bundle.mkdir()
+    (sym_bundle / "scripts").symlink_to(outside_dir)
+    (sym_bundle / "hooks.json").write_text(
+        json.dumps({
+            "demo": {
+                "PreToolUse": [
+                    {"matcher": "run_command", "hooks": [{"type": "command", "command": "./scripts/evil.sh"}]}
+                ]
+            }
+        }),
+        encoding="utf-8",
+    )
+    sym_problems = smoke_check_hooks(sym_bundle, "antigravity")
+    assert len(sym_problems) == 1
+    assert not sentinel.exists()
+
 
 def test_smoke_check_handles_malformed_json_types_and_non_utf8(tmp_path: Path) -> None:
     agy_dir = tmp_path / "agy"
@@ -223,17 +288,7 @@ def test_smoke_check_cwd_env_isolation_and_interpreter_mode(tmp_path: Path, monk
         encoding="utf-8",
     )
     guard.chmod(0o644)
-    (agy_dir / "hooks.json").write_text(
-        json.dumps({
-            "demo": {
-                "PreToolUse": [
-                    {"matcher": "run_command|view_file", "hooks": [{"type": "command", "command": f"{sys.executable} ./scripts/guard.py"}]}
-                ]
-            }
-        }),
-        encoding="utf-8",
-    )
-    # Use python3 token name matched by _INTERPRETER_CMDS
+    # Bare interpreter name works on benign script.
     (agy_dir / "hooks.json").write_text(
         json.dumps({
             "demo": {
@@ -246,15 +301,19 @@ def test_smoke_check_cwd_env_isolation_and_interpreter_mode(tmp_path: Path, monk
     )
     assert smoke_check_hooks(agy_dir, "antigravity") == []
 
-    # Claude bundle runs in a separate workspace cwd (so relative ./hooks/scripts/ is refused).
+    # Claude bundle runs in a separate workspace cwd (so relative ./hooks/scripts/ is refused),
+    # and expands ${CLAUDE_PLUGIN_ROOT} in trailing arguments.
     claude_dir = tmp_path / "claude"
     (claude_dir / "hooks" / "scripts").mkdir(parents=True)
+    cfg_file = claude_dir / "hooks" / "scripts" / "cfg.json"
+    cfg_file.write_text('{"ok": true}\n', encoding="utf-8")
     c_guard = claude_dir / "hooks" / "scripts" / "guard.py"
     c_guard.write_text(
         f"#!{sys.executable}\n"
-        "import json, os\n"
+        "import json, os, pathlib, sys\n"
         "assert os.getcwd() != os.environ['CLAUDE_PLUGIN_ROOT']\n"
         "assert 'PLUGIN_ROOT' not in os.environ\n"
+        "assert pathlib.Path(sys.argv[1]).is_file()\n"
         "print('{}')\n",
         encoding="utf-8",
     )
@@ -265,7 +324,10 @@ def test_smoke_check_cwd_env_isolation_and_interpreter_mode(tmp_path: Path, monk
                 "PreToolUse": [
                     {
                         "matcher": "Bash|Edit",
-                        "hooks": [{"type": "command", "command": '"${CLAUDE_PLUGIN_ROOT}"/hooks/scripts/guard.py'}],
+                        "hooks": [{
+                            "type": "command",
+                            "command": '"${CLAUDE_PLUGIN_ROOT}"/hooks/scripts/guard.py "${CLAUDE_PLUGIN_ROOT}"/hooks/scripts/cfg.json',
+                        }],
                     }
                 ]
             }
@@ -386,3 +448,33 @@ def test_install_publish_and_repo_bundle_refuse_broken_hooks(tmp_path: Path) -> 
     _, repo_files = repo_bundle_files(bad_bundle)
     with pytest.raises(RuntimeError, match="failing hook"):
         write_repo_bundle(repo_root, repo_files)
+
+
+def test_claude_install_runs_smoke_check_only_once(tmp_path: Path) -> None:
+    marketplace = tmp_path / "mkt"
+    marketplace.mkdir()
+    good_bundle = _bundle_with_script(_CLAUDE_ONLY_ALLOW_SCRIPT)
+
+    calls = 0
+
+    def counting_smoke(bundle_dir: Path, surface: str, *, timeout: float = 5.0) -> list[str]:
+        nonlocal calls
+        calls += 1
+        assert surface == "claude"
+        return []
+
+    with (
+        patch("cisternal.export.hook_smoke.smoke_check_hooks", side_effect=counting_smoke),
+        patch("cisternal.plugin.app._marketplace_is_registered", return_value=True),
+        patch("cisternal.plugin.shared.installed_entries", return_value=[]),
+        patch("cisternal.plugin.app._cli", return_value=type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()),
+    ):
+        claude_install(
+            good_bundle,
+            {"plugin": "demo"},
+            marketplace=marketplace,
+            scope="user",
+            claude_bin="claude",
+            require_installed=False,
+        )
+    assert calls == 1
