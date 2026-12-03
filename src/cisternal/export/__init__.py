@@ -15,6 +15,9 @@ Public API:
     WriterSink         — ABC for pluggable output sinks.
     FileWriterSink     — Filesystem WriterSink (write_bundle backend).
     MemoryWriterSink   — In-memory WriterSink for tests.
+    smoke_check_hooks  — Pre-install smoke validation for bundled hooks.
+    benign_pretool_envelope — Canonical benign PreToolUse stdin payloads.
+    validate_allow_output — Validate hook allow stdout/exit codes per surface.
 """
 
 
@@ -24,6 +27,11 @@ from cisternal.export.antigravity import AntigravityEmitter
 from cisternal.export.claude import ClaudeEmitter
 from cisternal.export.copilot import CopilotEmitter
 from cisternal.export.cursor import CursorEmitter
+from cisternal.export.hook_smoke import (
+    benign_pretool_envelope,
+    smoke_check_hooks,
+    validate_allow_output,
+)
 from cisternal.export.jcode import JCodeEmitter
 from cisternal.export.opencode import OpenCodeEmitter
 from cisternal.export.pi import PiEmitter
@@ -48,6 +56,9 @@ __all__ = [
     "PiEmitter",
     "WriteResult",
     "WriterSink",
+    "benign_pretool_envelope",
+    "smoke_check_hooks",
+    "validate_allow_output",
     "write_bundle",
 ]
 
