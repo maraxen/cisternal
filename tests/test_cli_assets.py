@@ -377,3 +377,187 @@ def test_modules_importable_with_fastmcp_masked(
         # this call -- the orphaned fresh module -- undoing the fix.
         setattr(parent, submodule_attr, original_attr)
 
+
+# ---------------------------------------------------------------------------
+# #3838: `cisternal assets install` smoke-checks bundled hooks before writing
+# ---------------------------------------------------------------------------
+
+
+def _write_install_manifest_with_hook(tmp_path: Path, script_body: str) -> tuple[Path, Path]:
+    """Create a minimal plugin root with [plugin.marketplace] and a bundled Claude hook.
+
+    Returns (manifest_path, fake_claude_bin).
+    """
+    plugin_root = tmp_path / "pkg"
+    (plugin_root / ".praxia").mkdir(parents=True)
+    (plugin_root / "hooks").mkdir(parents=True)
+    (plugin_root / "hooks" / "guard.py").write_text(script_body, encoding="utf-8")
+
+    manifest = plugin_root / ".praxia" / "manifest.toml"
+    manifest.write_text(
+        '[plugin]\n'
+        'name = "demo-plugin"\n'
+        'version = "1.0.0"\n'
+        '\n'
+        '[plugin.marketplace]\n'
+        'name = "demo-marketplace"\n'
+        '\n'
+        '[[plugin.hook_specs]]\n'
+        'event = "PreToolUse"\n'
+        'matcher = "Bash"\n'
+        'script = "guard.py"\n'
+        'path = "hooks/guard.py"\n'
+        'surfaces = ["claude"]\n',
+        encoding="utf-8",
+    )
+
+    fake_claude = tmp_path / "fake-claude"
+    fake_claude.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, sys\n"
+        "log = pathlib.Path(os.environ['FAKE_CLAUDE_LOG'])\n"
+        "with log.open('a', encoding='utf-8') as fh:\n"
+        "    fh.write(' '.join(sys.argv[1:]) + '\\n')\n",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    return manifest, fake_claude
+
+
+def test_assets_install_refuses_failing_hook_before_writing_or_invoking_claude(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bad_hook = (
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "sys.stdin.read()\n"
+        "print(json.dumps({'decision': 'allow'}))\n"
+    )
+    manifest, fake_claude = _write_install_manifest_with_hook(tmp_path, bad_hook)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    sentinel = out_dir / "existing.txt"
+    sentinel.write_text("keep me\n", encoding="utf-8")
+    claude_log = tmp_path / "claude.log"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(claude_log))
+
+    with caplog.at_level(logging.ERROR, logger="cisternal.cli"):
+        _invoke_app(
+            [
+                "assets",
+                "install",
+                "--manifest",
+                str(manifest),
+                "--out",
+                str(out_dir),
+                "--claude-bin",
+                str(fake_claude),
+            ],
+            exit_code=1,
+        )
+
+    assert list(out_dir.rglob("*")) == [sentinel], "failing hook smoke-check must leave --out untouched"
+    assert sentinel.read_text(encoding="utf-8") == "keep me\n"
+    assert not claude_log.exists(), "failing hook smoke-check must not invoke claude"
+    error_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("failing hook" in m and "guard.py" in m for m in error_messages), error_messages
+
+
+def test_assets_install_fails_closed_when_staging_write_bundle_drops_hooks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    good_hook = (
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "sys.stdin.read()\n"
+        "print('{}')\n"
+    )
+    manifest, fake_claude = _write_install_manifest_with_hook(tmp_path, good_hook)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    sentinel = out_dir / "existing.txt"
+    sentinel.write_text("keep me\n", encoding="utf-8")
+    claude_log = tmp_path / "claude.log"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(claude_log))
+
+    import cisternal.export.write as write_module
+    from cisternal.export.write import WriteResult
+
+    real_write_bundle = write_module.write_bundle
+
+    def _drop_hooks_in_staging(files, out, *, dry_run=False):  # noqa: ANN001, ANN202
+        if out.resolve() != out_dir.resolve():
+            # Simulate ENOSPC / partial write in staging dropping hooks/hooks.json
+            filtered = {k: v for k, v in files.items() if not k.startswith("hooks/")}
+            real_write_bundle(filtered, out, dry_run=dry_run)
+            return WriteResult(files=(), dry_run=dry_run)
+        return real_write_bundle(files, out, dry_run=dry_run)
+
+    monkeypatch.setattr(write_module, "write_bundle", _drop_hooks_in_staging)
+
+    with caplog.at_level(logging.ERROR, logger="cisternal.cli"):
+        _invoke_app(
+            [
+                "assets",
+                "install",
+                "--manifest",
+                str(manifest),
+                "--out",
+                str(out_dir),
+                "--claude-bin",
+                str(fake_claude),
+            ],
+            exit_code=1,
+        )
+
+    assert list(out_dir.rglob("*")) == [sentinel]
+    assert sentinel.read_text(encoding="utf-8") == "keep me\n"
+    assert not claude_log.exists()
+    error_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("materialize" in m for m in error_messages), error_messages
+
+
+def test_assets_install_passes_valid_bundled_hook_and_installs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    good_hook = (
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "payload = json.loads(sys.stdin.read())\n"
+        "assert payload.get('hook_event_name') == 'PreToolUse'\n"
+        "print('{}')\n"
+    )
+    manifest, fake_claude = _write_install_manifest_with_hook(tmp_path, good_hook)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    claude_log = tmp_path / "claude.log"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(claude_log))
+
+    _invoke_app(
+        [
+            "assets",
+            "install",
+            "--manifest",
+            str(manifest),
+            "--out",
+            str(out_dir),
+            "--claude-bin",
+            str(fake_claude),
+        ],
+        exit_code=0,
+    )
+
+    assert (out_dir / ".claude-plugin" / "plugin.json").is_file()
+    assert (out_dir / ".claude-plugin" / "marketplace.json").is_file()
+    assert (out_dir / "hooks" / "scripts" / "guard.py").is_file()
+    assert claude_log.read_text(encoding="utf-8").splitlines() == [
+        f"plugin marketplace add {out_dir.resolve()}",
+        "plugin install demo-plugin@demo-marketplace --scope project",
+    ]
+
+

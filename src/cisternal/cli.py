@@ -521,6 +521,7 @@ def install(
         )
 
     from cisternal.export.claude import ClaudeEmitter  # noqa: PLC0415
+    from cisternal.export.hook_smoke import stage_and_smoke_check  # noqa: PLC0415
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
     files = ClaudeEmitter().emit(bundle)
@@ -535,6 +536,15 @@ def install(
         print(f"would run: {claude_bin} plugin marketplace add {out_abs}")
         print(f"would run: {claude_bin} plugin install {plugin_id} --scope {scope}")
         return
+
+    if "hooks/hooks.json" in files:
+        problems = stage_and_smoke_check(files, "claude")
+        if problems:
+            _log.error(
+                "cisternal.cli: refusing to install claude plugin with failing hook(s): %s",
+                "; ".join(problems),
+            )
+            raise SystemExit(1)
 
     write_bundle(files, out, dry_run=False)
 

@@ -341,16 +341,10 @@ def _smoke_check_claude_bundle(bundle: AssetBundle) -> None:
     """Validate bundled Claude hooks on a staging directory before publishing."""
     if not bundle.hook_specs:
         return
-    import tempfile  # noqa: PLC0415
-
     from cisternal.export.claude import ClaudeEmitter  # noqa: PLC0415
-    from cisternal.export.hook_smoke import smoke_check_hooks  # noqa: PLC0415
-    from cisternal.export.write import write_bundle  # noqa: PLC0415
+    from cisternal.export.hook_smoke import stage_and_smoke_check  # noqa: PLC0415
 
-    with tempfile.TemporaryDirectory(prefix="cisternal-claude-smoke-") as tmp:
-        staged = Path(tmp)
-        write_bundle(ClaudeEmitter().emit(bundle), staged)
-        problems = smoke_check_hooks(staged, "claude")
+    problems = stage_and_smoke_check(ClaudeEmitter().emit(bundle), "claude")
     if problems:
         raise PluginError(
             "refusing to publish claude plugin with failing hook(s): " + "; ".join(problems)
@@ -476,23 +470,26 @@ def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed:
     import tempfile  # noqa: PLC0415
 
     from cisternal.export.antigravity import AntigravityEmitter  # noqa: PLC0415
-    from cisternal.export.hook_smoke import smoke_check_hooks  # noqa: PLC0415
+    from cisternal.export.hook_smoke import stage_and_smoke_check  # noqa: PLC0415
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
     name = bundle.metadata.name
     if require_installed and name not in _antigravity_installed(agy_bin):
         raise PluginError(f"{name} is not installed in Antigravity; run `plugin install antigravity` first")
+    emitted = AntigravityEmitter().emit(bundle)
+    problems = stage_and_smoke_check(emitted, "antigravity")
+    if problems:
+        raise PluginError(
+            "refusing to install antigravity plugin with failing hook(s): " + "; ".join(problems)
+        )
     with tempfile.TemporaryDirectory(prefix="cisternal-agy-") as tmp:
-        emitted = AntigravityEmitter().emit(bundle)
-        smoke_dir = Path(tmp) / "smoke"
-        write_bundle(emitted, smoke_dir)
-        problems = smoke_check_hooks(smoke_dir, "antigravity")
-        if problems:
-            raise PluginError(
-                "refusing to install antigravity plugin with failing hook(s): " + "; ".join(problems)
-            )
         staged = Path(tmp) / name
         write_bundle(emitted, staged)
+        missing = [rel for rel in sorted(emitted) if not (staged / rel).is_file()]
+        if missing:
+            raise PluginError(
+                f"bundle write to {staged} incomplete (missing {', '.join(missing)})"
+            )
         _check(_cli([agy_bin, "plugin", "install", str(staged)]), f"agy plugin install {staged}")
     print(f"installed {name}@{bundle.metadata.version} in Antigravity; restart Antigravity to load it")
 

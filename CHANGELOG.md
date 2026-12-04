@@ -5,6 +5,28 @@ All notable changes to cisternal are recorded here. The project is beta: the pub
 but may still change before `1.0`. Entries are written per change and grouped under the release
 that ships them; unreleased work sits under "Unreleased".
 
+## 0.1.14 (2026-12-04)
+
+### Added
+
+- **Scope-aware `post_install` callback on `PluginSpec`.** `PluginSpec` accepts an optional
+  `post_install: Callable[[PostInstallContext], None]` hook invoked after `<tool> plugin install` or
+  `<tool> plugin update` completes (and on `--dry-run`, with `ctx.dry_run=True`, before returning).
+  `PostInstallContext` carries `surface`, `scope`, `dry_run`, `require_installed`, and `spec`, and is
+  lazily exported from `cisternal.plugin`. PR #88.
+- **Pre-install and pre-publish smoke gate for bundled `PreToolUse` hooks.** `cisternal.export` exports
+  `smoke_check_hooks`, `benign_pretool_envelope`, and `validate_allow_output` (`cisternal.export.hook_smoke`)
+  to probe bundled hook scripts on Antigravity, Claude Code, and Cursor surfaces before installation or
+  publication. Bundled hook commands must resolve inside the bundle without symlink escape, execute directly
+  (`+x` with shebang) or via a bare runtime interpreter without shell metacharacters, inline command
+  substitutions, or unsafe inline environment overrides (including `PATH`, `HOME`, `SHELLOPTS`, `LD_*`,
+  `DYLD_*`, `PYTHON*`, `BASH_*`, `NODE_*`, `ZSH_*`, `OPENSSL_*`, and `ZDOTDIR`), and emit a valid
+  surface-specific allow response on a canonical benign probe (`beforeShellExecution` vs `preToolUse`
+  honoring explicit Cursor event names). `plugin install`/`update` (`claude_install`, `antigravity_install`),
+  `publish_bundle` (`assets publish-shared`, `assets update-all`), `write_repo_bundle`, and `cisternal assets
+  install` stage, verify materialization, and smoke-check hooks fail-closed before writing output or invoking
+  `claude`/`agy`. PR #89, Debt 3838.
+
 ## 0.1.13 (2026-11-25)
 
 ### Added
