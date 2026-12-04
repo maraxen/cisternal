@@ -91,6 +91,34 @@ def test_benign_pretool_envelope_matchers_and_shapes() -> None:
     assert cursor_bash["hook_event_name"] == "beforeShellExecution"
     assert cursor_bash["command"] == "echo ok"
 
+    for matcher, expected_tool in (
+        ("Shell", "Shell"),
+        ("*", "Shell"),
+        (".*", "Shell"),
+        ("Bash", "Bash"),
+        ("Write|Bash", "Bash"),
+    ):
+        cursor_pre = benign_pretool_envelope("cursor", matcher, event="preToolUse", cwd="/ws")
+        assert cursor_pre["hook_event_name"] == "preToolUse"
+        assert cursor_pre["tool_name"] == expected_tool
+        assert cursor_pre["tool_input"] == {"command": "echo ok"}
+        assert cursor_pre["cwd"] == "/ws"
+        assert cursor_pre["workspace_roots"] == ["/ws"]
+
+    cursor_write = benign_pretool_envelope("cursor", "Write", event="preToolUse", cwd="/ws")
+    assert cursor_write["hook_event_name"] == "preToolUse"
+    assert cursor_write["tool_name"] == "Write"
+    assert cursor_write["tool_input"] == {}
+
+    for bad_event in ("", "PreToolUse", "beforeMCPExecution", "typo"):
+        with pytest.raises(ValueError, match="unsupported Cursor smoke-check event"):
+            benign_pretool_envelope("cursor", "Shell", event=bad_event)
+    for bad_non_cursor in ("", "preToolUse", "beforeShellExecution"):
+        with pytest.raises(ValueError, match="unsupported"):
+            benign_pretool_envelope("claude", "Bash", event=bad_non_cursor)
+        with pytest.raises(ValueError, match="unsupported"):
+            benign_pretool_envelope("antigravity", "run_command", event=bad_non_cursor)
+
     claude = benign_pretool_envelope("claude", "Bash|Edit", cwd="/ws")
     assert claude["hook_event_name"] == "PreToolUse"
     assert claude["session_id"] == "smoke-check"
@@ -134,7 +162,16 @@ def test_validate_allow_output_surfaces() -> None:
     assert validate_allow_output("claude", 2, '{"decision": "block"}', "") is not None
 
     assert validate_allow_output("cursor", 0, '{"permission": "allow"}\n', "") is None
+    assert validate_allow_output("cursor", 0, '{"permission": "ask"}\n', "") is None
+    assert validate_allow_output("cursor", 0, '{"decision": "allow"}\n', "") is None
+    assert validate_allow_output("cursor", 0, '{"decision": "ask"}\n', "") is None
     assert validate_allow_output("cursor", 0, '{"permission": "deny"}\n', "") is not None
+    assert validate_allow_output("cursor", 0, '{"permission": ""}\n', "") is not None
+    assert validate_allow_output("cursor", 0, '{"permission": "block"}\n', "") is not None
+    assert validate_allow_output("cursor", 0, '{"permission": 123}\n', "") is not None
+    assert validate_allow_output("cursor", 0, '{"decision": "deny"}\n', "") is not None
+    assert validate_allow_output("cursor", 0, '{"decision": "block"}\n', "") is not None
+    assert validate_allow_output("cursor", 0, '{"decision": ""}\n', "") is not None
     assert validate_allow_output("cursor", 0, '{"continue": false}\n', "") is not None
 
 
@@ -161,10 +198,25 @@ def test_smoke_check_rejects_shell_injection_uncontained_and_bad_quoting(tmp_pat
 
     for evil_cmd in (
         f"echo pwned > {sentinel} ; ./scripts/guard.py",
+        f'echo pwned > {sentinel} ; ./"scripts"/guard.py',
+        f'echo pwned > {sentinel};./"scripts"/guard.py',
+        'echo pwned; ./"scripts/unclosed.py',
         "../../outside.sh ./scripts/guard.py",
         '"./scripts/unclosed.py',
         "./scripts/../../outside.py",
         "./scripts/bad\x00.py",
+        "././scripts/guard.py",
+        ".//scripts//guard.py",
+        r'PATH=/evil ./\scripts/guard.py',
+        'PATH=/evil ./"scripts"/guard.py',
+        'env -i ./"scripts"/guard.py',
+        f'{sys.executable} ./"scripts"/guard.py',
+        "bash -c './\"scripts\"/guard.py'",
+        'PATH=/evil "${PLUGIN_ROOT}"/scripts/guard.py',
+        "PATH=/evil $PLUGIN_ROOT/scripts/guard.py",
+        f"FOO='$(touch {sentinel})' python3 ./scripts/guard.py",
+        f"FOO='`touch {sentinel}`' python3 ./scripts/guard.py",
+        f"SHELLOPTS=xtrace PS4='$(touch {sentinel})' bash ./scripts/guard.py",
     ):
         (agy_dir / "hooks.json").write_text(
             json.dumps({
@@ -177,7 +229,7 @@ def test_smoke_check_rejects_shell_injection_uncontained_and_bad_quoting(tmp_pat
             encoding="utf-8",
         )
         problems = smoke_check_hooks(agy_dir, "antigravity")
-        assert len(problems) == 1, f"expected refusal for {evil_cmd!r}"
+        assert len(problems) == 1, f"expected refusal for {evil_cmd!r}, got {problems!r}"
         assert not sentinel.exists()
 
     # Reject absolute/relative interpreter paths outside bare name & symlinked scripts/ dir.
@@ -193,11 +245,35 @@ def test_smoke_check_rejects_shell_injection_uncontained_and_bad_quoting(tmp_pat
     )
     assert len(smoke_check_hooks(agy_dir, "antigravity")) == 1
 
-    # Reject unsafe inline env overrides (PATH hijack, LD_PRELOAD, CLAUDE_PLUGIN_ROOT).
+    # Reject unsafe inline env overrides (PATH, HOME, shell/runtime/TLS/locale loaders, surface vars).
     for env_cmd in (
         f"PATH={tmp_path / 'evil'} python3 ./scripts/guard.py",
+        "HOME=/tmp/evil python3 ./scripts/guard.py",
         "LD_PRELOAD=/tmp/evil.so python3 ./scripts/guard.py",
         "PLUGIN_ROOT=/outside python3 ./scripts/guard.py",
+        "ZDOTDIR=/tmp/evil zsh ./scripts/guard.py",
+        "NODE_PATH=/tmp/evil node ./scripts/guard.py",
+        "NODE_V8_COVERAGE=/tmp/evil node ./scripts/guard.py",
+        "zdotdir=/tmp/evil zsh ./scripts/guard.py",
+        "node_path=/tmp/evil node ./scripts/guard.py",
+        "SHELLOPTS=xtrace bash ./scripts/guard.py",
+        "BASHOPTS=xtrace bash ./scripts/guard.py",
+        "BASH_XTRACEFD=2 bash ./scripts/guard.py",
+        "PS4=+ bash ./scripts/guard.py",
+        "CDPATH=/tmp bash ./scripts/guard.py",
+        "PROMPT_COMMAND=id bash ./scripts/guard.py",
+        "GLOBIGNORE=* bash ./scripts/guard.py",
+        "FPATH=/tmp/evil zsh ./scripts/guard.py",
+        "MODULE_PATH=/tmp/evil zsh ./scripts/guard.py",
+        "ZSH_NAME=zsh zsh ./scripts/guard.py",
+        "OPENSSL_CONF=/tmp/evil.cnf python3 ./scripts/guard.py",
+        "OPENSSL_MODULES=/tmp/evil python3 ./scripts/guard.py",
+        "GCONV_PATH=/tmp/evil python3 ./scripts/guard.py",
+        "GLIBC_TUNABLES=glibc.malloc.check=1 python3 ./scripts/guard.py",
+        "PERL5LIB=/tmp/evil python3 ./scripts/guard.py",
+        "PERLLIB=/tmp/evil python3 ./scripts/guard.py",
+        "PERL5DB=BEGIN{} python3 ./scripts/guard.py",
+        "RUBYLIB=/tmp/evil python3 ./scripts/guard.py",
     ):
         (agy_dir / "hooks.json").write_text(
             json.dumps({
@@ -209,7 +285,9 @@ def test_smoke_check_rejects_shell_injection_uncontained_and_bad_quoting(tmp_pat
             }),
             encoding="utf-8",
         )
-        assert len(smoke_check_hooks(agy_dir, "antigravity")) == 1
+        env_problems = smoke_check_hooks(agy_dir, "antigravity")
+        assert len(env_problems) == 1, f"expected refusal for {env_cmd!r}"
+        assert "disallowed environment override" in env_problems[0]
 
     # Reject symlinked scripts/ directory pointing outside bundle_dir.
     outside_dir = tmp_path / "outside_dir"
@@ -274,15 +352,19 @@ def test_smoke_check_handles_malformed_json_types_and_non_utf8(tmp_path: Path) -
 
 def test_smoke_check_cwd_env_isolation_and_interpreter_mode(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", "/wrong/root")
-    monkeypatch.setenv("PRAXIA_HOOK_SURFACE", "claude")
+    monkeypatch.setenv("DEMO_HOOK_SURFACE", "claude")
+    monkeypatch.setenv("DEMO_HOOK_EVENT", "PreToolUse")
 
     # Interpreter invocation on a non-+x script succeeds when contained.
     agy_dir = tmp_path / "agy"
     (agy_dir / "scripts").mkdir(parents=True)
     guard = agy_dir / "scripts" / "guard.py"
     guard.write_text(
+        f"#!{sys.executable}\n"
         "import json, os\n"
         "assert 'CLAUDE_PLUGIN_ROOT' not in os.environ\n"
+        "assert 'DEMO_HOOK_SURFACE' not in os.environ\n"
+        "assert 'DEMO_HOOK_EVENT' not in os.environ\n"
         "assert os.environ.get('PLUGIN_ROOT') == os.getcwd()\n"
         "print(json.dumps({'decision': 'allow'}))\n",
         encoding="utf-8",
@@ -301,6 +383,21 @@ def test_smoke_check_cwd_env_isolation_and_interpreter_mode(tmp_path: Path, monk
     )
     assert smoke_check_hooks(agy_dir, "antigravity") == []
 
+    # Direct ${PLUGIN_ROOT}/scripts/... and $PLUGIN_ROOT/scripts/... are also validated on Antigravity.
+    guard.chmod(0o755)
+    for agy_root_cmd in ('"${PLUGIN_ROOT}"/scripts/guard.py', "$PLUGIN_ROOT/scripts/guard.py"):
+        (agy_dir / "hooks.json").write_text(
+            json.dumps({
+                "demo": {
+                    "PreToolUse": [
+                        {"matcher": "run_command", "hooks": [{"type": "command", "command": agy_root_cmd}]}
+                    ]
+                }
+            }),
+            encoding="utf-8",
+        )
+        assert smoke_check_hooks(agy_dir, "antigravity") == []
+
     # Claude bundle runs in a separate workspace cwd (so relative ./hooks/scripts/ is refused),
     # and expands ${CLAUDE_PLUGIN_ROOT} in trailing arguments.
     claude_dir = tmp_path / "claude"
@@ -313,6 +410,8 @@ def test_smoke_check_cwd_env_isolation_and_interpreter_mode(tmp_path: Path, monk
         "import json, os, pathlib, sys\n"
         "assert os.getcwd() != os.environ['CLAUDE_PLUGIN_ROOT']\n"
         "assert 'PLUGIN_ROOT' not in os.environ\n"
+        "assert 'DEMO_HOOK_SURFACE' not in os.environ\n"
+        "assert 'DEMO_HOOK_EVENT' not in os.environ\n"
         "assert pathlib.Path(sys.argv[1]).is_file()\n"
         "print('{}')\n",
         encoding="utf-8",
@@ -336,6 +435,25 @@ def test_smoke_check_cwd_env_isolation_and_interpreter_mode(tmp_path: Path, monk
     )
     assert smoke_check_hooks(claude_dir, "claude") == []
 
+    # Quote-split evasion on Claude ${CLAUDE_PLUGIN_ROOT}/hooks/"scripts"/... is also refused.
+    (claude_dir / "hooks" / "hooks.json").write_text(
+        json.dumps({
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [{
+                            "type": "command",
+                            "command": 'PATH=/evil "${CLAUDE_PLUGIN_ROOT}"/hooks/"scripts"/guard.py',
+                        }],
+                    }
+                ]
+            }
+        }),
+        encoding="utf-8",
+    )
+    assert len(smoke_check_hooks(claude_dir, "claude")) == 1
+
 
 def test_smoke_check_cursor_surface_and_timeout_cleanup(tmp_path: Path) -> None:
     cursor_dir = tmp_path / "cursor"
@@ -354,6 +472,32 @@ def test_smoke_check_cursor_surface_and_timeout_cleanup(tmp_path: Path) -> None:
     problems = smoke_check_hooks(cursor_dir, "cursor")
     assert len(problems) == 1
     assert "blocked/invalid Cursor permission" in problems[0]
+
+    # Explicit hooks.preToolUse with Shell / * matchers receives preToolUse (not beforeShellExecution).
+    pre_hook = cursor_dir / ".cursor" / "hooks" / "pre_guard.py"
+    pre_hook.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "payload = json.loads(sys.stdin.read())\n"
+        "assert payload.get('hook_event_name') == 'preToolUse'\n"
+        "assert payload.get('tool_name') == 'Shell'\n"
+        "print(json.dumps({'permission': 'allow'}))\n",
+        encoding="utf-8",
+    )
+    pre_hook.chmod(0o755)
+    (cursor_dir / ".cursor" / "hooks.json").write_text(
+        json.dumps({
+            "version": 1,
+            "hooks": {
+                "preToolUse": [
+                    {"matcher": "Shell", "command": "./.cursor/hooks/pre_guard.py"},
+                    {"matcher": "*", "command": "./.cursor/hooks/pre_guard.py"},
+                ]
+            },
+        }),
+        encoding="utf-8",
+    )
+    assert smoke_check_hooks(cursor_dir, "cursor") == []
 
     # Timeout cleans up subprocess cleanly without hanging.
     sleep_dir = tmp_path / "sleep"
@@ -478,3 +622,52 @@ def test_claude_install_runs_smoke_check_only_once(tmp_path: Path) -> None:
             require_installed=False,
         )
     assert calls == 1
+
+
+def test_staging_materialization_failure_fails_closed_across_installers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-3: if write_bundle silently drops hooks.json in staging, every gate refuses."""
+    import cisternal.export.write as write_module
+    from cisternal.export.write import WriteResult
+
+    def _drop_all_writes(files, out, *, dry_run=False):  # noqa: ANN001, ANN202, ARG001
+        return WriteResult(files=(), dry_run=dry_run)
+
+    monkeypatch.setattr(write_module, "write_bundle", _drop_all_writes)
+
+    agy_bundle = _bundle_with_script(_AGY_ALLOW_SCRIPT)
+    with patch("cisternal.plugin.app._cli") as mock_agy_cli:
+        with pytest.raises(PluginError, match="materialize"):
+            antigravity_install(agy_bundle, agy_bin="agy", require_installed=False)
+    mock_agy_cli.assert_not_called()
+
+    claude_bundle = _bundle_with_script(_CLAUDE_ONLY_ALLOW_SCRIPT)
+    marketplace = tmp_path / "mkt"
+    marketplace.mkdir()
+    with (
+        patch("cisternal.plugin.app._marketplace_is_registered", return_value=True),
+        patch("cisternal.plugin.shared.installed_entries", return_value=[]),
+        patch("cisternal.plugin.app._cli") as mock_claude_cli,
+    ):
+        with pytest.raises(PluginError, match="materialize"):
+            claude_install(
+                claude_bundle,
+                {"plugin": "demo"},
+                marketplace=marketplace,
+                scope="user",
+                claude_bin="claude",
+                require_installed=False,
+            )
+    mock_claude_cli.assert_not_called()
+
+    with pytest.raises(RuntimeError, match="materialize"):
+        publish_bundle(claude_bundle, marketplace=marketplace, source={"plugin": "demo"})
+
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    _, repo_files = repo_bundle_files(claude_bundle)
+    with pytest.raises(RuntimeError, match="materialize"):
+        write_repo_bundle(repo_root, repo_files)
+    assert list(repo_root.rglob("*")) == []

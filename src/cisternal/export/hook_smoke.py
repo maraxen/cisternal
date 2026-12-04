@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
 import signal
 import subprocess
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -22,28 +24,69 @@ SUPPORTED_SURFACES = ("antigravity", "claude", "cursor")
 
 _ALLOW_ANTIGRAVITY_DECISIONS = frozenset({"allow", "ask", "force_ask"})
 _ALLOW_CLAUDE_PERMISSION_DECISIONS = frozenset({"allow", "ask"})
+_ALLOW_CURSOR_PERMISSIONS = frozenset({"allow", "ask"})
+_ALLOW_CURSOR_DECISIONS = frozenset({"allow", "ask"})
+_VALID_CURSOR_EVENTS = frozenset({"beforeShellExecution", "preToolUse"})
 _INTERPRETER_CMDS = frozenset({"python", "python3", "bash", "sh", "zsh", "node"})
-_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
 _SHELL_META_CHARS = frozenset(";|&<>\n")
 _BUNDLED_PATH_MARKERS = ("./scripts/", "hooks/scripts/", ".cursor/hooks/")
+_BUNDLED_ROOT_VARS = (
+    "${CLAUDE_PLUGIN_ROOT}/",
+    "$CLAUDE_PLUGIN_ROOT/",
+    "${PLUGIN_ROOT}/",
+    "$PLUGIN_ROOT/",
+    "${PLUGIN_DATA}/",
+    "$PLUGIN_DATA/",
+)
+_BUNDLED_DIRS = ("scripts", "hooks/scripts", ".cursor/hooks")
+_SUBTOKEN_SPLIT_RE = re.compile(r"[;|&<>()\s]+")
 _AMBIENT_SURFACE_EXACT = frozenset({"CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "PLUGIN_DATA"})
 _FORBIDDEN_ENV_KEYS = frozenset({
     "PATH",
+    "HOME",
     "PYTHONPATH",
     "PYTHONHOME",
     "PYTHONSTARTUP",
     "PYTHONUSERBASE",
     "BASH_ENV",
+    "BASHOPTS",
+    "SHELLOPTS",
+    "PS4",
+    "CDPATH",
+    "PROMPT_COMMAND",
+    "GLOBIGNORE",
     "ENV",
+    "ZDOTDIR",
+    "FPATH",
+    "MODULE_PATH",
     "NODE_OPTIONS",
+    "NODE_PATH",
     "PERL5OPT",
+    "PERL5LIB",
+    "PERLLIB",
+    "PERL5DB",
     "RUBYOPT",
+    "RUBYLIB",
+    "GEM_HOME",
+    "GEM_PATH",
+    "GCONV_PATH",
+    "GLIBC_TUNABLES",
+    "LOCPATH",
     "IFS",
     "CLAUDE_PLUGIN_ROOT",
     "PLUGIN_ROOT",
     "PLUGIN_DATA",
 })
-_FORBIDDEN_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON", "BASH_FUNC_")
+_FORBIDDEN_ENV_PREFIXES = (
+    "LD_",
+    "DYLD_",
+    "PYTHON",
+    "BASH_",
+    "NODE_",
+    "ZSH_",
+    "OPENSSL_",
+)
 
 
 def _is_forbidden_env_key(key: str) -> bool:
@@ -88,6 +131,8 @@ def benign_pretool_envelope(
         raise ValueError(f"unsupported smoke-check surface: {surface!r}")
 
     if surface == "antigravity":
+        if event is not None and event != "PreToolUse":
+            raise ValueError(f"unsupported antigravity smoke-check event: {event!r}")
         if _matches_matcher(matcher, "run_command") or _matches_matcher(matcher, "Bash"):
             tool = "run_command"
         else:
@@ -101,12 +146,16 @@ def benign_pretool_envelope(
         }
 
     if surface == "cursor":
-        is_before_shell = (
-            event == "beforeShellExecution"
-            or _matches_matcher(matcher, "beforeShellExecution")
-            or _matches_matcher(matcher, "Shell")
-            or _matches_matcher(matcher, "Bash")
-        )
+        if event is not None:
+            if event not in _VALID_CURSOR_EVENTS:
+                raise ValueError(f"unsupported Cursor smoke-check event: {event!r}")
+            is_before_shell = event == "beforeShellExecution"
+        else:
+            is_before_shell = (
+                _matches_matcher(matcher, "beforeShellExecution")
+                or _matches_matcher(matcher, "Shell")
+                or _matches_matcher(matcher, "Bash")
+            )
         if is_before_shell:
             return {
                 "hook_event_name": "beforeShellExecution",
@@ -114,7 +163,12 @@ def benign_pretool_envelope(
                 "cwd": cwd,
                 "workspace_roots": [cwd],
             }
-        tool = _sample_tool_for_matcher(matcher, "Shell")
+        if _matches_matcher(matcher, "Shell"):
+            tool = "Shell"
+        elif _matches_matcher(matcher, "Bash"):
+            tool = "Bash"
+        else:
+            tool = _sample_tool_for_matcher(matcher, "Shell")
         return {
             "hook_event_name": "preToolUse",
             "tool_name": tool,
@@ -123,7 +177,12 @@ def benign_pretool_envelope(
             "workspace_roots": [cwd],
         }
 
-    tool = _sample_tool_for_matcher(matcher, "Bash")
+    if event is not None and event != "PreToolUse":
+        raise ValueError(f"unsupported claude smoke-check event: {event!r}")
+    if _matches_matcher(matcher, "Bash"):
+        tool = "Bash"
+    else:
+        tool = _sample_tool_for_matcher(matcher, "Bash")
     return {
         "hook_event_name": "PreToolUse",
         "session_id": "smoke-check",
@@ -203,10 +262,10 @@ def validate_allow_output(
         if parsed.get("continue") is False:
             return f"halted execution (`continue: false`) on Cursor: {parsed!r}"
         perm = parsed.get("permission")
-        if "permission" in parsed and (not isinstance(perm, str) or perm == "deny"):
+        if "permission" in parsed and (not isinstance(perm, str) or perm not in _ALLOW_CURSOR_PERMISSIONS):
             return f"blocked/invalid Cursor permission {perm!r}: {parsed!r}"
         decision = parsed.get("decision")
-        if "decision" in parsed and (not isinstance(decision, str) or decision in ("block", "deny")):
+        if "decision" in parsed and (not isinstance(decision, str) or decision not in _ALLOW_CURSOR_DECISIONS):
             return f"blocked/invalid Cursor decision {decision!r}: {parsed!r}"
         return None
 
@@ -321,7 +380,7 @@ def _has_shell_metacharacters(command: str) -> bool:
             i += 1
             continue
         if not in_single:
-            if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
+            if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] in ("(", "'")):
                 return True
             if not in_double and ch in _SHELL_META_CHARS:
                 return True
@@ -329,16 +388,47 @@ def _has_shell_metacharacters(command: str) -> bool:
     return False
 
 
+def _token_mentions_bundled_dir(raw_piece: str) -> bool:
+    cleaned = re.sub(r"""['"\\]""", "", raw_piece).strip()
+    if not cleaned:
+        return False
+    candidates = [cleaned]
+    if "=" in cleaned:
+        candidates.append(cleaned.split("=", 1)[1])
+    for cand in candidates:
+        for prefix in _BUNDLED_ROOT_VARS:
+            if cand.startswith(prefix):
+                cand = cand[len(prefix) :]
+                break
+        if not cand:
+            continue
+        norm = posixpath.normpath(cand)
+        if any(norm == d or norm.startswith(f"{d}/") for d in _BUNDLED_DIRS):
+            return True
+    return False
+
+
 def _mentions_bundled_path(command: str) -> bool:
-    return any(marker in command for marker in _BUNDLED_PATH_MARKERS)
+    if any(marker in command for marker in _BUNDLED_PATH_MARKERS):
+        return True
+    pieces: list[str] = list(_SUBTOKEN_SPLIT_RE.split(command))
+    try:
+        shlex_tokens = shlex.split(command)
+    except ValueError:
+        shlex_tokens = []
+    for tok in shlex_tokens:
+        pieces.append(tok)
+        pieces.extend(_SUBTOKEN_SPLIT_RE.split(tok))
+    return any(_token_mentions_bundled_dir(p) for p in pieces)
 
 
 def _match_bundled_rel(token: str, surface: str) -> tuple[str | None, str | None]:
     """Return (allowed_subdir_rel, error) if *token* targets a bundled script."""
     if surface == "antigravity":
-        if token.startswith("./scripts/"):
-            rel = token[len("./scripts/") :]
-            return (f"scripts/{rel}", None) if rel else (None, "empty ./scripts/ path")
+        for prefix in ("./scripts/", "${PLUGIN_ROOT}/scripts/", "$PLUGIN_ROOT/scripts/"):
+            if token.startswith(prefix):
+                rel = token[len(prefix) :]
+                return (f"scripts/{rel}", None) if rel else (None, f"empty {prefix} path")
         return None, None
 
     if surface == "cursor":
@@ -456,6 +546,15 @@ def _parse_hook_invocation(
         if _is_forbidden_env_key(k):
             if mentions:
                 return None, {}, command, f"disallowed environment override {k!r} in bundled hook command"
+            return None, {}, None, None
+        if "`" in v or "$(" in v or "\n" in v:
+            if mentions:
+                return (
+                    None,
+                    {},
+                    command,
+                    f"disallowed command substitution or newline in inline environment value for {k!r}",
+                )
             return None, {}, None, None
         inline_env[k] = v
         idx += 1
@@ -621,3 +720,49 @@ def smoke_check_hooks(
                 problems.append(f"{label} ({matcher or '*'}): {verdict_err}")
 
     return problems
+
+
+def stage_and_smoke_check(
+    files: Mapping[str, str],
+    surface: str,
+    *,
+    timeout: float = 5.0,
+) -> list[str]:
+    """Stage *files* into a temp dir, verify materialization, and run ``smoke_check_hooks``.
+
+    Fails closed if ``write_bundle`` drops or truncates any emitted file (since
+    ``FileWriterSink`` logs and swallows ``OSError`` without raising).
+    """
+    if surface not in SUPPORTED_SURFACES:
+        raise ValueError(f"unsupported smoke-check surface: {surface!r}")
+    hooks_rel = (
+        "hooks.json"
+        if surface == "antigravity"
+        else (".cursor/hooks.json" if surface == "cursor" else "hooks/hooks.json")
+    )
+    if hooks_rel not in files:
+        return []
+
+    from cisternal.export.write import write_bundle  # noqa: PLC0415
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=f"cisternal-{surface}-smoke-") as tmp:
+            staged = Path(tmp)
+            write_bundle(dict(files), staged, dry_run=False)
+            missing: list[str] = []
+            for rel, content in sorted(files.items()):
+                staged_file = staged / rel
+                expected_bytes = str(content).encode("utf-8", errors="surrogatepass")
+                try:
+                    if not staged_file.is_file() or staged_file.read_bytes() != expected_bytes:
+                        missing.append(rel)
+                except OSError:
+                    missing.append(rel)
+            if missing:
+                return [
+                    "failed to materialize staged bundle file(s) before hook smoke check: "
+                    + ", ".join(missing)
+                ]
+            return smoke_check_hooks(staged, surface, timeout=timeout)
+    except (OSError, ValueError) as exc:
+        return [f"failed to stage bundle for hook smoke check ({exc})"]
