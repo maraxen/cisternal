@@ -13,10 +13,14 @@ import numpy as np
 import pytest
 
 from cisternal_core.compare import (
+    STRING_DTYPE,
     ArrayPayload,
     ComparisonBackend,
     ComparisonProtocolError,
+    StringArray,
     canonical_array_digest_from_npy,
+    encode_string_npz,
+    get_backend_identity,
     get_numpy_backend,
     run_backend_comparison,
     validate_backend_result,
@@ -131,3 +135,32 @@ else:
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "ok"
+
+
+def test_get_backend_identity_matches_backend_instance() -> None:
+    ident = get_backend_identity()
+    backend_ident = get_numpy_backend().backend_identity()
+    assert ident == backend_ident
+    assert ident["distribution"] == "cisternal-core"
+    assert ident["name"] == "numpy"
+    assert isinstance(ident["version"], str) and ident["version"]
+    assert len(ident["file_sha256"]) == 64
+
+
+def test_string_array_canonical_digest_and_npz_roundtrip() -> None:
+    sa_2d = StringArray.from_sequence([["ALA", "GLY"], ["", "SER"]])
+    assert sa_2d.dtype == STRING_DTYPE
+    assert sa_2d.shape == (2, 2)
+    assert sa_2d.size == 4
+    npz_bytes = encode_string_npz("resnames", sa_2d)
+    payload = ArrayPayload(
+        name="resnames",
+        canonical_digest=sa_2d.canonical_digest(),
+        npy_bytes=npz_bytes,
+        dtype=STRING_DTYPE,
+        shape=sa_2d.shape,
+    )
+    res = run_backend_comparison(get_numpy_backend(), [payload], [payload], kind="bitwise")
+    assert res["all_equal"] is True
+    assert res["arrays"]["resnames"]["dtype_ours"] == STRING_DTYPE
+    assert res["arrays"]["resnames"]["shape_ours"] == [2, 2]

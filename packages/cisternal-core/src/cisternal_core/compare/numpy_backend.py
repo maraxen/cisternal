@@ -14,12 +14,16 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from cisternal_core.compare.protocol import (
+    STRING_DTYPE,
     ArrayPayload,
     MissingOptionalDependencyError,
-    canonical_array_digest_from_npy,
+    StringArray,
+    canonical_array_digest,
+    decode_npy_raw,
+    decode_string_npz_payload,
 )
 
-_STRING_DTYPE = "str.utf8"
+_STRING_DTYPE = STRING_DTYPE
 
 _ASSOCIATION_ALIASES: Dict[str, str] = {
     "pearson": "pearson",
@@ -474,7 +478,7 @@ class NumPyComparisonBackend:
 
         a = _le_c_contiguous(np, ours)
         b = _le_c_contiguous(np, ref)
-        if a.dtype.kind in ("U", "S") or b.dtype.kind in ("U", "S"):
+        if a.dtype.kind in ("U", "S", "T") or b.dtype.kind in ("U", "S", "T"):
             raise ValueError("NumPy string arrays (<U/|S) are forbidden; use str.utf8")
         _validate_bool_bytes(np, a, "ours")
         _validate_bool_bytes(np, b, "ref")
@@ -1166,14 +1170,71 @@ class NumPyComparisonBackend:
                 )
             if item.name in decoded:
                 raise ValueError("Duplicate array name {!r} on {} side".format(item.name, side))
-            actual_digest = canonical_array_digest_from_npy(item.npy_bytes)
+            expected_shape = (
+                tuple(int(d) for d in item.shape) if item.shape is not None else None
+            )
+            if item.npy_bytes.startswith(b"PK"):
+                if item.dtype is not None and item.dtype != _STRING_DTYPE:
+                    raise ValueError(
+                        "NPZ payload for {} array {!r} is only supported for str.utf8, got dtype={!r}".format(
+                            side, item.name, item.dtype
+                        )
+                    )
+                str_arr = decode_string_npz_payload(
+                    item.npy_bytes, name=item.name, shape=expected_shape
+                )
+                actual_digest = str_arr.canonical_digest()
+                if actual_digest != item.canonical_digest:
+                    raise ValueError(
+                        "canonical_digest mismatch for {} array {!r}: expected {}, got {}".format(
+                            side, item.name, item.canonical_digest, actual_digest
+                        )
+                    )
+                decoded[item.name] = str_arr
+                continue
+
+            if item.dtype == _STRING_DTYPE and not item.npy_bytes.startswith(b"\x93NUMPY"):
+                if expected_shape is None:
+                    raise ValueError(
+                        "str.utf8 payload for {} array {!r} requires shape when not wrapped in .npy/.npz".format(
+                            side, item.name
+                        )
+                    )
+                str_arr = StringArray.from_payload_bytes(item.npy_bytes, shape=expected_shape)
+                actual_digest = str_arr.canonical_digest()
+                if actual_digest != item.canonical_digest:
+                    raise ValueError(
+                        "canonical_digest mismatch for {} array {!r}: expected {}, got {}".format(
+                            side, item.name, item.canonical_digest, actual_digest
+                        )
+                    )
+                decoded[item.name] = str_arr
+                continue
+
+            norm_dtype, npy_shape, payload_bytes = decode_npy_raw(item.npy_bytes)
+            actual_digest = canonical_array_digest(norm_dtype, npy_shape, payload_bytes)
             if actual_digest != item.canonical_digest:
                 raise ValueError(
                     "canonical_digest mismatch for {} array {!r}: expected {}, got {}".format(
                         side, item.name, item.canonical_digest, actual_digest
                     )
                 )
-            decoded[item.name] = np.load(io.BytesIO(item.npy_bytes), allow_pickle=False)
+            if item.dtype is not None and item.dtype != norm_dtype:
+                raise ValueError(
+                    "dtype mismatch for {} array {!r}: expected {!r}, got {!r}".format(
+                        side, item.name, item.dtype, norm_dtype
+                    )
+                )
+            if expected_shape is not None and expected_shape != npy_shape:
+                raise ValueError(
+                    "shape mismatch for {} array {!r}: expected {}, got {}".format(
+                        side, item.name, expected_shape, npy_shape
+                    )
+                )
+            if norm_dtype == _STRING_DTYPE:
+                decoded[item.name] = StringArray.from_payload_bytes(payload_bytes, shape=npy_shape)
+            else:
+                decoded[item.name] = np.load(io.BytesIO(item.npy_bytes), allow_pickle=False)
         return decoded
 
 
@@ -1181,3 +1242,8 @@ def get_numpy_backend() -> NumPyComparisonBackend:
     """Return a :class:`NumPyComparisonBackend`, raising if ``numpy`` is absent."""
     _require_numpy()
     return NumPyComparisonBackend()
+
+
+def get_backend_identity() -> Dict[str, str]:
+    """Return comparison-backend identity metadata for ``cisternal-core``."""
+    return get_numpy_backend().backend_identity()

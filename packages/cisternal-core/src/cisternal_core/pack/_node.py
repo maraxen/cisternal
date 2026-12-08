@@ -576,13 +576,119 @@ _SUPPORTED_STORAGE_SCHEMAS = frozenset({
 })
 
 
+def verify_pack_blob(
+    pack_path: PathLike,
+    expected_sha256: str,
+    *,
+    expected_size: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Verify ``pack_path`` is a regular non-symlink file matching ``expected_sha256`` (and size)."""
+    if not isinstance(expected_sha256, str) or not expected_sha256:
+        raise UnitPackRefused(
+            "R-U2", "pack file {}: expected pack_sha256 is missing".format(pack_path)
+        )
+    if expected_size is not None and (
+        isinstance(expected_size, bool)
+        or not isinstance(expected_size, int)
+        or expected_size < 0
+    ):
+        raise UnitPackRefused(
+            "R-U2",
+            "pack file {}: invalid expected pack_size {!r}".format(pack_path, expected_size),
+        )
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    st: Optional[os.stat_result] = None
+    fd = -1
+    for attempt in range(_ESTALE_TRIES):
+        try:
+            st = os.lstat(pack_path)
+        except FileNotFoundError:
+            raise UnitPackRefused("R-U2", "pack file {} is missing".format(pack_path)) from None
+        except OSError as exc:
+            if exc.errno == errno.ESTALE and attempt < _ESTALE_TRIES - 1:
+                time.sleep(0.05 * (attempt + 1))
+                continue
+            raise UnitPackRefused(
+                "R-U2", "pack file {} unreadable ({})".format(pack_path, exc)
+            ) from None
+        if stat.S_ISLNK(st.st_mode):
+            raise UnitPackRefused("R-U2", "pack file {} is a symlink".format(pack_path))
+        if not stat.S_ISREG(st.st_mode):
+            raise UnitPackRefused("R-U2", "pack file {} is not a regular file".format(pack_path))
+        try:
+            fd = os.open(pack_path, flags)
+            break
+        except FileNotFoundError:
+            raise UnitPackRefused("R-U2", "pack file {} is missing".format(pack_path)) from None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise UnitPackRefused("R-U2", "pack file {} is a symlink".format(pack_path)) from None
+            if exc.errno == errno.ESTALE and attempt < _ESTALE_TRIES - 1:
+                time.sleep(0.05 * (attempt + 1))
+                continue
+            raise UnitPackRefused(
+                "R-U2", "pack file {} unreadable ({})".format(pack_path, exc)
+            ) from None
+
+    assert st is not None
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            raise UnitPackRefused(
+                "R-U2", "pack file {} changed during verification".format(pack_path)
+            )
+        if expected_size is not None and fst.st_size != expected_size:
+            raise UnitPackRefused(
+                "R-U2",
+                "pack file {} size {} does not match pack_size {}".format(
+                    pack_path, fst.st_size, expected_size
+                ),
+            )
+        h = hashlib.sha256()
+        total_bytes = 0
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+                total_bytes += len(chunk)
+    finally:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    if expected_size is not None and total_bytes != expected_size:
+        raise UnitPackRefused(
+            "R-U2",
+            "pack file {} size {} does not match pack_size {}".format(
+                pack_path, total_bytes, expected_size
+            ),
+        )
+    actual_sha = h.hexdigest()
+    if actual_sha != expected_sha256:
+        raise UnitPackRefused(
+            "R-U2", "pack file {} does not match pack_sha256".format(pack_path)
+        )
+    return {
+        "pack_path": os.path.abspath(pack_path),
+        "pack_sha256": actual_sha,
+        "pack_size": total_bytes,
+    }
+
+
 def verify_unit_metadata(
     unit_dir: PathLike,
     *,
     record_name: str = UNIT_RECORD,
     expected_content_digest: Optional[str] = None,
+    verify_pack: bool = False,
 ) -> Dict[str, Any]:
-    """Verify a packed unit's ``unit.json`` and ``members.idx.json`` without unpacking frames."""
+    """Verify a packed unit's ``unit.json`` and ``members.idx.json`` without unpacking frames.
+
+    When ``verify_pack=True``, also verifies that the pack file exists as a regular
+    non-symlink file whose size (if ``storage.pack_size`` is recorded) and streaming SHA-256
+    match ``storage.pack_sha256``.
+    """
     record = _load_record(unit_dir, record_name)
     problem = record_problem(record)
     if problem is not None:
@@ -601,10 +707,17 @@ def verify_unit_metadata(
         raise UnitPackRefused("R-U2", "{}: storage lacks pack_sha256".format(unit_dir))
     if not isinstance(index_sha, str) or not index_sha:
         raise UnitPackRefused("R-U2", "{}: storage lacks index_sha256".format(unit_dir))
+    pack_size = storage.get("pack_size")
+    if pack_size is not None and (
+        isinstance(pack_size, bool) or not isinstance(pack_size, int) or pack_size < 0
+    ):
+        raise UnitPackRefused(
+            "R-U2", "{}: invalid storage.pack_size {!r}".format(unit_dir, pack_size)
+        )
     pack_name, index_name = storage_files(storage)
     if pack_name in (record_name, index_name) or index_name == record_name:
         raise UnitPackRefused("R-U2", "{}: conflicting storage file names".format(unit_dir))
-    _pack_path, members = _verified_members(unit_dir, storage, record_name)
+    pack_path, members = _verified_members(unit_dir, storage, record_name)
     n_members = storage.get("n_members")
     if n_members is not None and (
         isinstance(n_members, bool) or not isinstance(n_members, int) or n_members != len(members)
@@ -628,6 +741,10 @@ def verify_unit_metadata(
         )
     if expected_content_digest is not None and expected_content_digest != record["content_digest"]:
         raise UnitPackRefused("R-U2", "{}: content_digest differs".format(unit_dir))
+    verified_pack_size: Optional[int] = pack_size
+    if verify_pack:
+        pack_info = verify_pack_blob(pack_path, pack_sha, expected_size=pack_size)
+        verified_pack_size = int(pack_info["pack_size"])
     return {
         "unit_dir": os.path.abspath(unit_dir),
         "content_digest": record["content_digest"],
@@ -639,7 +756,24 @@ def verify_unit_metadata(
         "index_sha256": index_sha,
         "n_members": len(members),
         "members": members,
+        "pack_verified": bool(verify_pack),
+        "pack_size": verified_pack_size,
     }
+
+
+def verify_unit_pack(
+    unit_dir: PathLike,
+    *,
+    record_name: str = UNIT_RECORD,
+    expected_content_digest: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Verify a packed unit's metadata and pack blob integrity without unpacking frames."""
+    return verify_unit_metadata(
+        unit_dir,
+        record_name=record_name,
+        expected_content_digest=expected_content_digest,
+        verify_pack=True,
+    )
 
 
 def _entry_fields(relpath: str, entry: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
@@ -794,11 +928,11 @@ def pack_sweep(
     storage = record["storage"]
     pack_path, members = _verified_members(unit_dir, storage, record_name)
     if not _verified:  # pack_unit has just verified the bytes it wrote
-        if not os.path.isfile(pack_path):
-            raise UnitPackRefused("R-U2", "pack file {} is missing".format(pack_path))
-        if _sha256_file(pack_path) != storage.get("pack_sha256"):
-            message = "pack file {} does not match pack_sha256".format(pack_path)
-            raise UnitPackRefused("R-U2", message)
+        verify_pack_blob(
+            pack_path,
+            storage.get("pack_sha256", ""),
+            expected_size=storage.get("pack_size"),
+        )
         _verify_pack_members(pack_path, members)
 
     to_delete: List[str] = []
