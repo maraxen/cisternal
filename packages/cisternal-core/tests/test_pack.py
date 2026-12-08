@@ -622,6 +622,107 @@ def test_verify_unit_metadata_succeeds_and_checks_digest(tmp_path: Path) -> None
     assert e.value.rid == "R-U2"
 
 
+def test_verify_pack_blob_and_verify_unit_pack_succeed(tmp_path: Path) -> None:
+    unit = tmp_path / "u"
+    make_unit(unit)
+    rec = pack.pack_unit(unit)
+    pack_path = unit / pack.PACK_FILE
+    pack_size = pack_path.stat().st_size
+
+    blob_info = pack.verify_pack_blob(
+        pack_path, rec["storage"]["pack_sha256"], expected_size=pack_size
+    )
+    assert blob_info["pack_sha256"] == rec["storage"]["pack_sha256"]
+    assert blob_info["pack_size"] == pack_size
+
+    info = pack.verify_unit_metadata(
+        unit, expected_content_digest=rec["content_digest"], verify_pack=True
+    )
+    assert info["pack_verified"] is True
+    assert info["pack_size"] == pack_size
+
+    info_alias = pack.verify_unit_pack(unit, expected_content_digest=rec["content_digest"])
+    assert info_alias["pack_verified"] is True
+    assert info_alias["pack_sha256"] == rec["storage"]["pack_sha256"]
+
+
+def test_verify_unit_metadata_default_allows_metadata_only_when_pack_absent(tmp_path: Path) -> None:
+    unit = tmp_path / "u"
+    make_unit(unit)
+    rec = pack.pack_unit(unit)
+    (unit / pack.PACK_FILE).unlink()
+
+    # Default verify_pack=False keeps metadata-only verification working.
+    info = pack.verify_unit_metadata(unit, expected_content_digest=rec["content_digest"])
+    assert info["content_digest"] == rec["content_digest"]
+    assert info["pack_verified"] is False
+
+    # verify_pack=True and verify_unit_pack fail closed on missing pack.
+    with pytest.raises(pack.UnitPackRefused) as e:
+        pack.verify_unit_metadata(unit, verify_pack=True)
+    assert e.value.rid == "R-U2"
+    with pytest.raises(pack.UnitPackRefused) as e2:
+        pack.verify_unit_pack(unit)
+    assert e2.value.rid == "R-U2"
+
+
+def test_nc_verify_pack_refuses_symlink_even_with_matching_sha(tmp_path: Path) -> None:
+    unit = tmp_path / "u"
+    make_unit(unit)
+    rec = pack.pack_unit(unit)
+    pack_path = unit / pack.PACK_FILE
+    moved = tmp_path / "external_pack.tar.zst"
+    shutil.move(str(pack_path), moved)
+    pack_path.symlink_to(moved)
+
+    with pytest.raises(pack.UnitPackRefused) as e:
+        pack.verify_pack_blob(pack_path, rec["storage"]["pack_sha256"])
+    assert e.value.rid == "R-U2"
+    assert "symlink" in e.value.detail
+
+    with pytest.raises(pack.UnitPackRefused) as e2:
+        pack.verify_unit_metadata(unit, verify_pack=True)
+    assert e2.value.rid == "R-U2"
+    assert "symlink" in e2.value.detail
+
+
+def test_nc_verify_pack_refuses_special_file_corrupt_bytes_and_size_mismatch(tmp_path: Path) -> None:
+    unit = tmp_path / "u"
+    make_unit(unit)
+    rec = pack.pack_unit(unit)
+    pack_path = unit / pack.PACK_FILE
+    orig_bytes = pack_path.read_bytes()
+
+    # 1. Corrupt bytes (same size, wrong sha256)
+    flipped = bytearray(orig_bytes)
+    flipped[0] ^= 0xFF
+    pack_path.write_bytes(bytes(flipped))
+    with pytest.raises(pack.UnitPackRefused) as e:
+        pack.verify_unit_metadata(unit, verify_pack=True)
+    assert e.value.rid == "R-U2"
+    assert "pack_sha256" in e.value.detail
+
+    # 2. Size mismatch against storage.pack_size or expected_size
+    pack_path.write_bytes(orig_bytes)
+    with pytest.raises(pack.UnitPackRefused) as e_sz:
+        pack.verify_pack_blob(pack_path, rec["storage"]["pack_sha256"], expected_size=len(orig_bytes) + 1)
+    assert e_sz.value.rid == "R-U2"
+
+    record = json.loads((unit / pack.UNIT_RECORD).read_text())
+    record["storage"]["pack_size"] = len(orig_bytes) + 1
+    _node.write_json_atomic(unit / pack.UNIT_RECORD, record)
+    with pytest.raises(pack.UnitPackRefused) as e_rec_sz:
+        pack.verify_unit_metadata(unit, verify_pack=True)
+    assert e_rec_sz.value.rid == "R-U2"
+
+    # 3. Special file (FIFO)
+    pack_path.unlink()
+    os.mkfifo(pack_path)
+    with pytest.raises(pack.UnitPackRefused) as e_fifo:
+        pack.verify_pack_blob(pack_path, rec["storage"]["pack_sha256"])
+    assert e_fifo.value.rid == "R-U2"
+
+
 # ---- codecs --------------------------------------------------------------------------------------
 
 

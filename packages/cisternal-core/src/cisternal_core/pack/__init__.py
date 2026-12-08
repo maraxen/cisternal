@@ -34,7 +34,9 @@ from cisternal_core.pack._node import (
     register_telemetry_hook,
     storage_files,
     unit_content_digest,
+    verify_pack_blob,
     verify_unit_metadata,
+    verify_unit_pack,
     write_unit_record,
 )
 
@@ -69,7 +71,9 @@ __all__ = [
     "register_telemetry_hook",
     "storage_files",
     "unit_content_digest",
+    "verify_pack_blob",
     "verify_unit_metadata",
+    "verify_unit_pack",
     "write_unit_record",
 ]
 

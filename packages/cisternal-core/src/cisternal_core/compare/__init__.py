@@ -6,12 +6,17 @@ from typing import Any, Dict, Optional
 
 from cisternal_core.compare.protocol import (
     FORBIDDEN_BACKEND_KEYS,
+    STRING_DTYPE,
     ArrayPayload,
     ComparisonBackend,
     ComparisonProtocolError,
     MissingOptionalDependencyError,
+    StringArray,
+    canonical_array_digest,
     canonical_array_digest_from_npy,
     decode_npy_raw,
+    decode_string_npz_payload,
+    encode_string_npz,
     run_backend_comparison,
     validate_backend_result,
 )
@@ -20,6 +25,13 @@ from cisternal_core.compare.protocol import (
 def get_numpy_backend() -> Any:
     """Return the default NumPy comparison backend (requires ``cisternal-core[numpy]``)."""
     from cisternal_core.compare.numpy_backend import get_numpy_backend as _get
+
+    return _get()
+
+
+def get_backend_identity() -> Dict[str, str]:
+    """Return comparison-backend identity metadata (requires ``cisternal-core[numpy]``)."""
+    from cisternal_core.compare.numpy_backend import get_backend_identity as _get
 
     return _get()
 
@@ -114,6 +126,9 @@ __all__ = [
     "ComparisonProtocolError",
     "FORBIDDEN_BACKEND_KEYS",
     "MissingOptionalDependencyError",
+    "STRING_DTYPE",
+    "StringArray",
+    "canonical_array_digest",
     "canonical_array_digest_from_npy",
     "compare_association",
     "compare_bitwise",
@@ -121,6 +136,9 @@ __all__ = [
     "compare_tost",
     "compare_within_tolerance",
     "decode_npy_raw",
+    "decode_string_npz_payload",
+    "encode_string_npz",
+    "get_backend_identity",
     "get_numpy_backend",
     "run_backend_comparison",
     "validate_backend_result",

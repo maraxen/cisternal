@@ -2,23 +2,32 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import struct
+import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy import stats as sp_stats
 
 from cisternal_core.compare import (
+    STRING_DTYPE,
     ArrayPayload,
+    StringArray,
     canonical_array_digest_from_npy,
     compare_association,
     compare_bitwise,
     compare_ci_within_margin,
     compare_within_tolerance,
+    encode_string_npz,
+    get_backend_identity,
     get_numpy_backend,
     run_backend_comparison,
 )
+from cisternal_core.compare import numpy_backend as _numpy_backend_mod
 
 
 def _payload(name: str, arr: np.ndarray) -> ArrayPayload:
@@ -256,3 +265,185 @@ def test_compare_cell_dispatches_all_numpy_kinds() -> None:
     )
     assert res_dist["arrays"]["out"]["ci_high"] < 0.5
     assert "achieved_kinds" not in res_dist
+
+
+# ---- Backend Identity & WP59 str.utf8 Payloads ---------------------------------------------------
+
+
+def test_get_backend_identity_reports_cisternal_core_provenance() -> None:
+    ident = get_backend_identity()
+    expected_sha = hashlib.sha256(Path(_numpy_backend_mod.__file__).read_bytes()).hexdigest()
+    assert ident["name"] == "numpy"
+    assert ident["distribution"] == "cisternal-core"
+    assert ident["version"]
+    assert ident["numpy_version"] == str(np.__version__)
+    assert ident["file_sha256"] == expected_sha
+    assert _numpy_backend_mod.get_backend_identity() == ident
+
+
+def _str_npz_payload(name: str, sa: StringArray, *, include_shape: bool = True) -> ArrayPayload:
+    return ArrayPayload(
+        name=name,
+        canonical_digest=sa.canonical_digest(),
+        npy_bytes=encode_string_npz(name, sa),
+        dtype=STRING_DTYPE if include_shape else None,
+        shape=sa.shape if include_shape else None,
+    )
+
+
+def _str_npy_bytes(sa: StringArray) -> bytes:
+    header_dict = f"{{'descr': 'str.utf8', 'fortran_order': False, 'shape': {sa.shape!r}, }}"
+    hdr = header_dict.encode("latin1") + b"\n"
+    pad = (-(10 + len(hdr))) % 64
+    padded = hdr[:-1] + (b" " * pad) + b"\n"
+    return b"\x93NUMPY" + struct.pack("<BBH", 1, 0, len(padded)) + padded + sa.payload_bytes()
+
+
+def test_str_utf8_canonical_digest_and_compare_cell_bitwise() -> None:
+    backend = get_numpy_backend()
+
+    # Exact WP59 canonical digest formula check (2D, empty string, NFC vs NFD, boundary split)
+    sa_2d = StringArray.from_sequence([["ALA", "GLY"], ["", "SER"]])
+    shape_json = json.dumps([2, 2], separators=(",", ":")).encode("utf-8")
+    expected_digest = hashlib.sha256(
+        b"str.utf8\x00" + shape_json + b"\x00" + sa_2d.payload_bytes()
+    ).hexdigest()
+    assert sa_2d.canonical_digest() == expected_digest
+
+    # 1. 2D str.utf8 via WP59 2-member .npz payload
+    p_a = _str_npz_payload("res", sa_2d, include_shape=True)
+    p_b = _str_npz_payload("res", sa_2d, include_shape=True)
+    res_eq = run_backend_comparison(backend, [p_a], [p_b], kind="bitwise")
+    assert res_eq["all_equal"] is True
+    assert res_eq["any_degenerate"] is False
+    assert res_eq["arrays"]["res"]["n_differing_bytes"] == 0
+
+    # 2. 1D str.utf8 via 3-arg ArrayPayload with .npz bytes (shape inferred as 1D)
+    sa_1d = StringArray.from_sequence(["ALA", "GLY", ""])
+    p_1d = _str_npz_payload("seq", sa_1d, include_shape=False)
+    res_1d = run_backend_comparison(backend, [p_1d], [p_1d], kind="bitwise")
+    assert res_1d["all_equal"] is True
+
+    # 3. Single empty-string element [""] is valid and NOT degenerate; [] IS degenerate
+    sa_empty_elem = StringArray.from_sequence([""])
+    p_ee = _str_npz_payload("ee", sa_empty_elem)
+    res_ee = run_backend_comparison(backend, [p_ee], [p_ee], kind="bitwise")
+    assert res_ee["all_equal"] is True
+    assert res_ee["any_degenerate"] is False
+
+    sa_zero = StringArray.from_sequence([])
+    p_zero = _str_npz_payload("z", sa_zero)
+    res_zero = run_backend_comparison(backend, [p_zero], [p_zero], kind="bitwise")
+    assert res_zero["all_equal"] is False
+    assert res_zero["any_degenerate"] is True
+
+    # 4. Raw payload_bytes with dtype="str.utf8" + shape, and .npy with descr='str.utf8'
+    p_raw = ArrayPayload(
+        name="raw_s",
+        canonical_digest=sa_2d.canonical_digest(),
+        npy_bytes=sa_2d.payload_bytes(),
+        dtype=STRING_DTYPE,
+        shape=sa_2d.shape,
+    )
+    npy_raw = _str_npy_bytes(sa_2d)
+    assert canonical_array_digest_from_npy(npy_raw) == sa_2d.canonical_digest()
+    p_npy = ArrayPayload(
+        name="raw_s",
+        canonical_digest=sa_2d.canonical_digest(),
+        npy_bytes=npy_raw,
+    )
+    res_mixed_enc = run_backend_comparison(backend, [p_raw], [p_npy], kind="bitwise")
+    assert res_mixed_enc["all_equal"] is True
+
+    # 5. Boundary split ["a", "bc"] vs ["ab", "c"] and NFC vs NFD must NOT match
+    p_split_1 = _str_npz_payload("s", StringArray.from_sequence(["a", "bc"]), include_shape=False)
+    p_split_2 = _str_npz_payload("s", StringArray.from_sequence(["ab", "c"]), include_shape=False)
+    res_split = run_backend_comparison(backend, [p_split_1], [p_split_2], kind="bitwise")
+    assert res_split["all_equal"] is False
+    assert res_split["arrays"]["s"]["n_differing_bytes"] > 0
+
+    p_nfc = _str_npz_payload("u", StringArray.from_sequence(["\u00e9"]), include_shape=False)
+    p_nfd = _str_npz_payload("u", StringArray.from_sequence(["e\u0301"]), include_shape=False)
+    res_norm = run_backend_comparison(backend, [p_nfc], [p_nfd], kind="bitwise")
+    assert res_norm["all_equal"] is False
+
+    # 6. Shape mismatch (2, 2) vs (4,)
+    sa_flat = StringArray.from_sequence(["ALA", "GLY", "", "SER"])
+    p_flat = _str_npz_payload("res", sa_flat, include_shape=True)
+    res_shape = run_backend_comparison(backend, [p_a], [p_flat], kind="bitwise")
+    assert res_shape["all_equal"] is False
+    assert "shape mismatch" in res_shape["arrays"]["res"]["reason"]
+
+    # 7. Mixed str.utf8 vs numeric array -> dtype mismatch
+    p_num = _payload("res", np.array([1.0, 2.0], dtype=np.float32))
+    res_dt = run_backend_comparison(backend, [p_a], [p_num], kind="bitwise")
+    assert res_dt["all_equal"] is False
+    assert "dtype mismatch" in res_dt["arrays"]["res"]["reason"]
+
+
+def test_nc_str_utf8_payload_guards_and_refusals() -> None:
+    backend = get_numpy_backend()
+    sa = StringArray.from_sequence(["ALA", "GLY"])
+    p_ok = _str_npz_payload("res", sa, include_shape=False)
+
+    # 1. Tampered canonical_digest refused
+    p_tampered = ArrayPayload(name="res", canonical_digest="0" * 64, npy_bytes=p_ok.npy_bytes)
+    with pytest.raises(ValueError, match="canonical_digest"):
+        run_backend_comparison(backend, [p_tampered], [p_ok], kind="bitwise")
+
+    # 2. Invalid UTF-8, NUL byte, bad offsets in .npz refused
+    buf_nul = io.BytesIO()
+    good_npz = encode_string_npz("res", StringArray.from_sequence(["ab"]))
+    with zipfile.ZipFile(io.BytesIO(good_npz), "r") as zin:
+        off_npy = zin.read("res.offsets.npy")
+    bad_utf_npy_buf = io.BytesIO()
+    np.save(bad_utf_npy_buf, np.frombuffer(b"\xff\xfe", dtype=np.uint8), allow_pickle=False)
+    with zipfile.ZipFile(buf_nul, "w") as zout:
+        zout.writestr("res.offsets.npy", off_npy)
+        zout.writestr("res.utf8.npy", bad_utf_npy_buf.getvalue())
+    bad_utf_npz = buf_nul.getvalue()
+    p_bad_utf = ArrayPayload(name="res", canonical_digest="0" * 64, npy_bytes=bad_utf_npz)
+    with pytest.raises(ValueError, match="UTF-8"):
+        run_backend_comparison(backend, [p_bad_utf], [p_ok], kind="bitwise")
+
+    # 3. NUL byte refused by StringArray and in .npz
+    with pytest.raises(ValueError, match="U\\+0000"):
+        StringArray.from_sequence(["a\x00"])
+    buf_nul_npz = io.BytesIO()
+    nul_utf_buf = io.BytesIO()
+    np.save(nul_utf_buf, np.frombuffer(b"a\x00", dtype=np.uint8), allow_pickle=False)
+    with zipfile.ZipFile(buf_nul_npz, "w") as zout:
+        zout.writestr("res.offsets.npy", off_npy)
+        zout.writestr("res.utf8.npy", nul_utf_buf.getvalue())
+    p_nul_npz = ArrayPayload(name="res", canonical_digest="0" * 64, npy_bytes=buf_nul_npz.getvalue())
+    with pytest.raises(ValueError, match="NUL"):
+        run_backend_comparison(backend, [p_nul_npz], [p_ok], kind="bitwise")
+
+    # 3b. Wrong .npz member prefix refused
+    wrong_prefix_npz = encode_string_npz("other", sa)
+    p_wrong_prefix = ArrayPayload(
+        name="res", canonical_digest=sa.canonical_digest(), npy_bytes=wrong_prefix_npz
+    )
+    with pytest.raises(ValueError, match="does not match payload name"):
+        run_backend_comparison(backend, [p_wrong_prefix], [p_ok], kind="bitwise")
+
+    # 4. within_tolerance / association / distributional refuse str.utf8 payloads
+    with pytest.raises(ValueError, match="str.utf8"):
+        run_backend_comparison(
+            backend, [p_ok], [p_ok], kind="within_tolerance", params={"atol": 0.1, "rtol": 0.1}
+        )
+    with pytest.raises(ValueError, match="str.utf8"):
+        run_backend_comparison(backend, [p_ok], [p_ok], kind="association", params={"method": "spearman"})
+    with pytest.raises(ValueError, match="str.utf8"):
+        run_backend_comparison(
+            backend, [p_ok], [p_ok], kind="distributional", params={"procedure": "ci_within_margin", "delta": 0.1}
+        )
+
+    # 5. NumPy <U / |S payloads are refused
+    buf_u = io.BytesIO()
+    np.save(buf_u, np.array(["ALA", "GLY"], dtype="<U3"), allow_pickle=False)
+    p_u = ArrayPayload(name="res", canonical_digest="0" * 64, npy_bytes=buf_u.getvalue())
+    with pytest.raises(ValueError, match="Unsupported .npy dtype"):
+        run_backend_comparison(backend, [p_u], [p_u], kind="bitwise")
+    with pytest.raises(ValueError, match="str.utf8"):
+        compare_bitwise(np.array(["a"], dtype="<U1"), np.array(["a"], dtype="<U1"))
