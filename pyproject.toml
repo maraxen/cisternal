@@ -21,6 +21,7 @@ classifiers = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "cisternal-core>=0.1.0",
     "cyclopts>=4.18.0,<6",
     "fastmcp>=4",
     "opentelemetry-api>=1.42.1",
@@ -41,6 +42,7 @@ otlp = [
 
 [dependency-groups]
 dev = [
+    "cisternal-core[stats]",
     "pytest>=9.0.3",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=7.1.0",
@@ -83,8 +85,14 @@ where = ["src"]
 "cisternal" = ["agent_plugin.json"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "packages/cisternal-core/tests"]
 markers = [
     "integration: requires external services (e.g. otel-collector on localhost)",
     "golden_matrix: export trust digest matrix (M11)",
 ]
+
+[tool.uv.workspace]
+members = ["packages/cisternal-core"]
+
+[tool.uv.sources]
+cisternal-core = { workspace = true }
