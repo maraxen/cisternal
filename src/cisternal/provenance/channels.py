@@ -364,8 +364,7 @@ def _warn_withheld(key: str, reason: str) -> None:
             f"Re-push with a tree-manifest-writing myxcel (#2059), or `myxcel clean` stale files.",
             stacklevel=3,
         )
-    except Exception:
-        # -W error cannot escape into capture_git_state's catch-all
+    except Exception:  # noqa: S110  # -W error cannot escape into capture_git_state's catch-all
         pass
 
 
@@ -385,8 +384,7 @@ def _warn_broken_gitlink(link: _BrokenGitlink) -> None:
             f"manifest verifies against the files on disk.",
             stacklevel=3,
         )
-    except Exception:
-        # -W error cannot escape into capture_git_state's catch-all
+    except Exception:  # noqa: S110  # -W error cannot escape into capture_git_state's catch-all
         pass
 
 

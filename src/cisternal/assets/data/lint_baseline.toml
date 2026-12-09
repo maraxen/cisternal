@@ -1,0 +1,15 @@
+schema_version = 1
+
+[ruff]
+target-version = "py313"
+line-length = 100
+
+[ruff.lint]
+required_rules = ["E4", "E7", "E9", "F", "S110"]
+forbidden_ignores = ["S110", "E722", "F"]
+
+[ty.environment]
+python-version = "3.13"
+
+[ty.src]
+required_includes = ["src/**/*.py"]

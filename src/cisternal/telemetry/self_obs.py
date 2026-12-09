@@ -7,6 +7,7 @@ CH-12: heartbeat_alive/write_probe_ok determined by consumer-side evidence:
   - If neither advances within 2x interval, dead QueueListener detected (EC-3).
 """
 
+import logging
 import os
 import threading
 import time
@@ -14,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .pipeline import get_pipeline
+
+_log = logging.getLogger(__name__)
 
 # Global state for heartbeat thread and liveness tracking
 _heartbeat_thread = None
@@ -89,9 +92,9 @@ def _heartbeat_daemon(interval: float, owner: object | None = None) -> None:
             # Probe the JSONL file for growth (consumer-side evidence)
             _probe_jsonl_file()
 
-        except Exception:
+        except Exception as exc:
             # Never crash the heartbeat thread
-            pass
+            _log.debug("heartbeat iteration failed: %s", exc)
 
 
 def _check_ec3_warn() -> None:
@@ -183,8 +186,8 @@ def _probe_jsonl_file() -> None:
                 # No growth in this probe; just update the probe timestamp
                 _last_stat["ts"] = now
 
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("jsonl probe failed: %s", exc)
 
     # Check and emit EC-3 warn if pipeline is dead (at end of probe)
     _maybe_warn_ec3()

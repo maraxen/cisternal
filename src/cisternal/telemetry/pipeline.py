@@ -39,8 +39,10 @@ def _capture_git_state_in_background() -> None:
     """
     try:
         _set_git_state(capture_git_state())
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug(
+            "background git-state capture failed: %s", exc
+        )
 
 
 class _QueueListenerThread(threading.Thread):

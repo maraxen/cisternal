@@ -115,6 +115,13 @@ app.command(
     plugin_app(PluginSpec(name="cisternal", package="cisternal", cli="cisternal"))
 )
 
+lint_config_app = cyclopts.App(
+    name="lint-config",
+    help="Validate pyproject.toml against the shared Praxia-family ruff/ty baseline.",
+    version_flags=[],
+)
+app.command(lint_config_app)
+
 
 @telemetry_app.command(name="doctor")
 def telemetry_doctor(
@@ -2028,6 +2035,44 @@ def skill_coverage(
             print("\nUnmonitored Skills:")
             for u in unmonitored_skills:
                 print(f"  • {u.name} ({u.path}): {u.reason}")
+
+
+@lint_config_app.command(name="check")
+def lint_config_check(
+    pyproject: Annotated[
+        Path | None,
+        cyclopts.Parameter(help="Path to pyproject.toml (defaults to ./pyproject.toml)."),
+    ] = None,
+    *,
+    json_output: Annotated[
+        bool,
+        cyclopts.Parameter(
+            name=["--json"],
+            help="Emit machine-readable JSON report to stdout.",
+        ),
+    ] = False,
+) -> None:
+    """Validate pyproject.toml against cisternal's canonical ruff/ty baseline."""
+    from cisternal.lint_config import check_pyproject_lint_config  # noqa: PLC0415
+
+    target = pyproject if pyproject is not None else Path("pyproject.toml")
+    result = check_pyproject_lint_config(target)
+    if json_output:
+        print(result.to_json())
+    else:
+        print(result.format_text())
+    if result.error is not None:
+        raise SystemExit(2)
+    if not result.ok:
+        raise SystemExit(1)
+
+
+@lint_config_app.command(name="show")
+def lint_config_show() -> None:
+    """Print the canonical pyproject.toml ruff/ty configuration snippet."""
+    from cisternal.lint_config import render_canonical_snippet  # noqa: PLC0415
+
+    print(render_canonical_snippet(), end="")
 
 
 if __name__ == "__main__":
