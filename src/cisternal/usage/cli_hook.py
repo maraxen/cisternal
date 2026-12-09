@@ -74,8 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             payload["is_error"] = True
             handle_post_tool_use(payload)
-    except Exception:
-        # Hook handlers fail open
+    except Exception:  # noqa: S110  # Hook handlers fail open
         pass
 
     return 0

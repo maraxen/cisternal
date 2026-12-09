@@ -515,8 +515,8 @@ def resolve_repo_key(session_cwd: str | None, slug: str) -> str:
                         parent = str(Path(common_dir).parent)
                         _GIT_COMMON_DIR_CACHE[path_str] = parent
                         return parent
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("git common-dir lookup failed for %s: %s", path_str, exc)
             _GIT_COMMON_DIR_CACHE[path_str] = path_str
             return path_str
         if not slug:

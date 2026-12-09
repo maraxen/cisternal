@@ -371,8 +371,8 @@ def scan_active_registrations(
                 default_bundle = ManifestAssetSource(source.path).load().bundle
             families.update(default_bundle.families)
             verbs.update(default_bundle.verbs)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("default cisternal bundle lookup skipped: %s", exc)
 
     families.update(sidecar_families)
     verbs.update(sidecar_verbs)

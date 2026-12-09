@@ -91,6 +91,19 @@ markers = [
     "golden_matrix: export trust digest matrix (M11)",
 ]
 
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+extend-select = ["S110"]
+
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
+include = ["src/**/*.py"]
+
 [tool.uv.workspace]
 members = ["packages/cisternal-core"]
 

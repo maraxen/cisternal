@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -19,6 +20,8 @@ from cisternal.usage.transcript import (
     stream_transcript_events,
 )
 from cisternal.usage.usage import WilsonInterval, wilson_confidence_interval
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,8 +242,12 @@ def load_monitored_skills(
                                             )
                                         )
                                 handled = True
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _log.debug(
+                            "skipping unreadable source manifest %s: %s",
+                            source_json,
+                            exc,
+                        )
 
                 if handled:
                     continue

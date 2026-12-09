@@ -18,6 +18,7 @@ jobs:
         env:
           CISTERNAL_TELEMETRY: all
         run: uv run cisternal telemetry doctor --json --strict
+      - run: uv run cisternal lint-config check
       - run: uv run ruff check .
       - run: uv run ty check src/
       - run: uv run pytest -q
