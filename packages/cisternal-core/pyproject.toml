@@ -27,6 +27,10 @@ classifiers = [
 requires-python = ">=3.9"
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/maraxen/cisternal"
+Repository = "https://github.com/maraxen/cisternal"
+
 [project.optional-dependencies]
 numpy = ["numpy>=2.0"]
 stats = ["cisternal-core[numpy]", "scipy>=1.11"]

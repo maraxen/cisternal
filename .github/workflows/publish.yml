@@ -8,9 +8,20 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write  # required for PyPI trusted publishing (OIDC)
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv build
+      - name: Determine package from release tag
+        id: pkg
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ "$TAG" == cisternal-core-v* ]]; then
+            echo "pkg_flag=--package cisternal-core" >> "$GITHUB_OUTPUT"
+          else
+            echo "pkg_flag=" >> "$GITHUB_OUTPUT"
+          fi
+      - run: rm -rf dist && uv build ${{ steps.pkg.outputs.pkg_flag }}
       - run: uv publish
