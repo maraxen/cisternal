@@ -36,6 +36,20 @@ from typing import Any
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from cisternal.telemetry.context import _last_recovery_var, mcp_request_id_var
 from cisternal.adapters.base import AdapterBase, BathosAdapter
+from cisternal.adapters.workspace_middleware import WorkspaceContextMiddleware
+
+
+class _NullAsyncContext:
+    """Zero-allocation async context manager for ``workspace_context=False``."""
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+_NULL_ASYNC_CM = _NullAsyncContext()
 
 
 class CisternalMiddleware(Middleware):
@@ -59,11 +73,24 @@ class CisternalMiddleware(Middleware):
             handling run unmodified, as if this middleware weren't
             installed. Defaults to False (original CH-5 behavior: never
             re-raise, always return a shaped error envelope).
+        workspace_context: Keyword-only flag. When True, delegates workspace
+            resolution to an internal ``WorkspaceContextMiddleware`` before
+            ``emit_start`` and ``t0`` so ``duration_ms`` excludes ``roots/list``
+            RPC latency. Defaults to False (zero change to Mock/existing paths).
     """
 
-    def __init__(self, adapter: AdapterBase | None = None, reraise: bool = False) -> None:
+    def __init__(
+        self,
+        adapter: AdapterBase | None = None,
+        reraise: bool = False,
+        *,
+        workspace_context: bool = False,
+    ) -> None:
         self._adapter = adapter or BathosAdapter()
         self._reraise = reraise
+        self._workspace_middleware: WorkspaceContextMiddleware | None = (
+            WorkspaceContextMiddleware() if workspace_context else None
+        )
 
     async def on_call_tool(self, context: MiddlewareContext, call_next: Any) -> Any:
         """Intercept tool call, emit telemetry, and return shaped response.
@@ -82,56 +109,62 @@ class CisternalMiddleware(Middleware):
             If ``reraise`` is True, the original exception is re-raised after
             telemetry is recorded.
         """
-        tool_name = context.message.name
-        arguments = context.message.arguments or {}
-        arg_keys = sorted(arguments.keys())  # CH-6: client-supplied keys only
-        request_id = uuid.uuid4().hex
+        scope = (
+            self._workspace_middleware._workspace_scope(context)
+            if self._workspace_middleware is not None
+            else _NULL_ASYNC_CM
+        )
+        async with scope:
+            tool_name = context.message.name
+            arguments = context.message.arguments or {}
+            arg_keys = sorted(arguments.keys())  # CH-6: client-supplied keys only
+            request_id = uuid.uuid4().hex
 
-        # Set mcp_request_id in context for this call
-        token = mcp_request_id_var.set(request_id)
-        adapter = self._adapter
-        # emit_start runs before the try/except below, so it could break the
-        # tool call before it even starts -- safe because AdapterBase.emit_start
-        # guards its own emit_event() call (see adapters/base.py).
-        adapter.emit_start(tool_name, arg_keys, request_id)
-        t0 = time.monotonic_ns()
+            # Set mcp_request_id in context for this call
+            token = mcp_request_id_var.set(request_id)
+            adapter = self._adapter
+            # emit_start runs before the try/except below, so it could break the
+            # tool call before it even starts -- safe because AdapterBase.emit_start
+            # guards its own emit_event() call (see adapters/base.py).
+            adapter.emit_start(tool_name, arg_keys, request_id)
+            t0 = time.monotonic_ns()
 
-        try:
-            result = await call_next(context)
-            adapter.emit_end(tool_name, request_id, (time.monotonic_ns() - t0) / 1e6)
-            return adapter.shape_ok(tool_name, result)
-        except Exception as exc:
-            adapter.emit_error(tool_name, request_id, exc)
-            if self._reraise:
-                raise
-            return adapter.shape_error(tool_name, exc)
-        finally:
-            # Recovery-telemetry bridge (companion spec, Spec B AC2-AC4): the
-            # `finally` block is the only placement that runs uniformly across
-            # success, a shaped error, and (under this middleware's
-            # `reraise=True` config) a re-raised exception past the dead
-            # `except` branch above. If a recovery attempt happened inside the
-            # composed callable invoked via call_next (Spec A's mechanism),
-            # the contextvar carries its outcome here.
-            recovery_payload = _last_recovery_var.get()
-            if recovery_payload is not None:
-                synthetic_name = f"recovery:{recovery_payload['tool']}"
-                adapter.emit_start(synthetic_name, arg_keys, request_id)
-                if recovery_payload["outcome"] == "recovered":
-                    adapter.emit_end(
-                        synthetic_name, request_id, recovery_payload["duration_ms"]
-                    )
-                else:
-                    adapter.emit_error(
-                        synthetic_name, request_id, recovery_payload["exc"]
-                    )
-                # AC3: plain overwrite, not the token-based .reset() pattern —
-                # the .set() above happened in a different call frame (inside
-                # the composed callable), so no token is available here.
-                _last_recovery_var.set(None)
             try:
-                mcp_request_id_var.reset(token)
-            except ValueError:
-                # AC-MCP-4: Token was created in a different Context (e.g., via
-                # copy_context().run() in asyncio). Swallow and continue.
-                pass
+                result = await call_next(context)
+                adapter.emit_end(tool_name, request_id, (time.monotonic_ns() - t0) / 1e6)
+                return adapter.shape_ok(tool_name, result)
+            except Exception as exc:
+                adapter.emit_error(tool_name, request_id, exc)
+                if self._reraise:
+                    raise
+                return adapter.shape_error(tool_name, exc)
+            finally:
+                # Recovery-telemetry bridge (companion spec, Spec B AC2-AC4): the
+                # `finally` block is the only placement that runs uniformly across
+                # success, a shaped error, and (under this middleware's
+                # `reraise=True` config) a re-raised exception past the dead
+                # `except` branch above. If a recovery attempt happened inside the
+                # composed callable invoked via call_next (Spec A's mechanism),
+                # the contextvar carries its outcome here.
+                recovery_payload = _last_recovery_var.get()
+                if recovery_payload is not None:
+                    synthetic_name = f"recovery:{recovery_payload['tool']}"
+                    adapter.emit_start(synthetic_name, arg_keys, request_id)
+                    if recovery_payload["outcome"] == "recovered":
+                        adapter.emit_end(
+                            synthetic_name, request_id, recovery_payload["duration_ms"]
+                        )
+                    else:
+                        adapter.emit_error(
+                            synthetic_name, request_id, recovery_payload["exc"]
+                        )
+                    # AC3: plain overwrite, not the token-based .reset() pattern —
+                    # the .set() above happened in a different call frame (inside
+                    # the composed callable), so no token is available here.
+                    _last_recovery_var.set(None)
+                try:
+                    mcp_request_id_var.reset(token)
+                except ValueError:
+                    # AC-MCP-4: Token was created in a different Context (e.g., via
+                    # copy_context().run() in asyncio). Swallow and continue.
+                    pass
