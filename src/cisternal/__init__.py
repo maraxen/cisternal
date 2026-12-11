@@ -73,6 +73,11 @@ from cisternal.registration.cli_contract import (
 from cisternal.registration.decorator import tool
 from cisternal.registration.errors import CisternalWireError
 from cisternal.registration.registry import clear_registry
+from cisternal.workspace import (
+    AmbiguousWorkspaceRootError,
+    resolve_workspace_root,
+    workspace_root_context,
+)
 
 # M3 (assets export) - lazily imported to avoid yaml/export overhead on startup
 _M3_LAZY: dict[str, tuple[str, str]] = {
@@ -82,6 +87,10 @@ _M3_LAZY: dict[str, tuple[str, str]] = {
     "Emitter": ("cisternal.export.base", "Emitter"),
     "ClaudeEmitter": ("cisternal.export.claude", "ClaudeEmitter"),
     "write_bundle": ("cisternal.export.write", "write_bundle"),
+    "WorkspaceContextMiddleware": (
+        "cisternal.adapters.workspace_middleware",
+        "WorkspaceContextMiddleware",
+    ),
 }
 
 
@@ -241,4 +250,9 @@ __all__ = [
     "write_bundle",
     # Shadow development pattern
     "shadow",
+    # Request-scoped workspace context (stdlib-only + lazy FastMCP middleware)
+    "AmbiguousWorkspaceRootError",
+    "resolve_workspace_root",
+    "workspace_root_context",
+    "WorkspaceContextMiddleware",
 ]
