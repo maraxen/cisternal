@@ -11,6 +11,7 @@ that ships them; unreleased work sits under "Unreleased".
 
 - **MCP workspace context middleware and CWD AST lint (`cisternal.workspace`, `cisternal.adapters.workspace_middleware`, `cisternal.registration.cwd_lint`).** Added stdlib-only request-scoped workspace resolution (`resolve_workspace_root`, `workspace_root_context`, `AmbiguousWorkspaceRootError`) and `WorkspaceContextMiddleware` (integrated into `CisternalMiddleware` via `workspace_context=True`) to resolve MCP `project_root` / `workspace_root` arguments and MCP `roots` URIs fail-closed without relying on process CWD. Added `audit_mcp_cwd_usage` AST linter to detect bare process-CWD usage (`Path()`, `Path(".")`, `os.getcwd()`) in MCP tool modules. PR #95.
 - **`cisternal-core` v0.1.0 workspace package and tag-routed publish workflow.** Added the stdlib-only `packages/cisternal-core` workspace package (pack format, probe-record core, comparison protocols, and synced v1 parity schemas; `cisternal` now depends on `cisternal-core>=0.1.0`) and updated `.github/workflows/publish.yml` to route `cisternal-core-v*` release tags to `--package cisternal-core`. PR #91, PR #92, PR #94.
+- **Canonical `ruff`/`ty` lint baseline and `cisternal lint-config` CLI.** Added shared canonical `ruff` (including `S110`) and `ty` baseline validation (`cisternal.lint_config`, `src/cisternal/assets/data/lint_baseline.toml`), exposed `cisternal lint-config check|show` in the CLI, and cleaned remaining `S110` sites. PR #93 (#1533).
 
 ## 0.1.14 (2026-12-04)
 
