@@ -505,7 +505,8 @@ def _match_path(
 
 def _glob_segments_overlap(pat_segs: list[str], den_segs: list[str]) -> bool:
     """Return True if glob segments *pat_segs* can match *den_segs* or anything inside it."""
-    m, n = len(pat_segs), len(den_segs)
+    norm_pat = [s for s in pat_segs if s != "."]
+    m, n = len(norm_pat), len(den_segs)
     memo: dict[tuple[int, int, bool], bool] = {}
 
     def _rec(i: int, j: int, used_wild: bool) -> bool:
@@ -518,7 +519,7 @@ def _glob_segments_overlap(pat_segs: list[str], den_segs: list[str]) -> bool:
         if i == m:
             memo[key] = used_wild
             return used_wild
-        p = pat_segs[i]
+        p = norm_pat[i]
         if p == "**":
             res = _rec(i + 1, j, True) or _rec(i, j + 1, True)
         elif fnmatch.fnmatchcase(den_segs[j], p):
@@ -535,6 +536,7 @@ def _expand_brace_token(token: str, *, limit: int = 64) -> tuple[list[str], bool
     """Expand bash brace expressions safely; return ``(variants, failed_closed)``."""
     pos = 0
     n = len(token)
+    has_path_or_glob = "/" in token or _has_glob_meta(token)
     while pos < n:
         start = token.find("{", pos)
         if start == -1:
@@ -552,12 +554,18 @@ def _expand_brace_token(token: str, *, limit: int = 64) -> tuple[list[str], bool
             i += 1
 
         if depth != 0:
-            # Unclosed '{' without matching '}'
             return [token], False
 
         end = i - 1
         inner = token[start + 1 : end]
-        if any(ch.isspace() for ch in inner):
+        is_code_or_prose = (
+            ":" in inner
+            or "'" in inner
+            or '"' in inner
+            or ";" in inner
+            or not has_path_or_glob
+        )
+        if any(ch.isspace() for ch in inner) and is_code_or_prose:
             pos = end + 1
             continue
 
@@ -647,6 +655,12 @@ def _match_glob_or_path(
 
         static_part = candidate[:w_idx]
         wild_part = candidate[w_idx:]
+        wild_segs = [s for s in wild_part.split(os.sep) if s]
+        if ".." in wild_segs:
+            return (
+                "glob_parent_after_wildcard",
+                f"Pattern {variant!r} uses `..` after a wildcard, which cannot be resolved statically; failing closed.",
+            )
         try:
             if static_part.endswith(os.sep):
                 canon_dir = canonicalize_path(static_part, cwd=cwd)
@@ -962,6 +976,20 @@ def _split_bash_fail_closed(
     return segments, None
 
 
+_SHELL_CONTROL_KEYWORDS = frozenset({
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "while",
+    "until",
+    "do",
+    "done",
+    "!",
+})
+
+
 def _strip_bash_wrappers(
     tokens: list[str],
     *,
@@ -977,8 +1005,47 @@ def _strip_bash_wrappers(
             env_values.append(tok.partition("=")[2])
             idx += 1
             continue
-        if tok in ("rtk", "just", "time", "nohup", "command", "builtin"):
+        if tok in _SHELL_CONTROL_KEYWORDS:
             idx += 1
+            continue
+        if tok in ("rtk", "just", "nohup", "builtin"):
+            idx += 1
+            continue
+        if tok == "command":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                flag = tokens[idx]
+                if flag == "--":
+                    idx += 1
+                    break
+                if flag in ("-p", "-v", "-V"):
+                    idx += 1
+                    continue
+                return idx, env_values, cur_cwd, (
+                    "bash_unparseable_wrapper",
+                    f"Unsupported `command` flag {flag!r}; failing closed.",
+                )
+            continue
+        if tok == "time":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                flag = tokens[idx]
+                if flag == "--":
+                    idx += 1
+                    break
+                if flag in ("-p", "-v", "-q", "--portability", "--verbose", "--quiet"):
+                    idx += 1
+                    continue
+                if flag in ("-f", "--format", "-o", "--output") and idx + 1 < len(tokens):
+                    idx += 2
+                    continue
+                if flag.startswith(("--format=", "--output=", "-f", "-o")):
+                    idx += 1
+                    continue
+                return idx, env_values, cur_cwd, (
+                    "bash_unparseable_wrapper",
+                    f"Unsupported `time` flag {flag!r}; failing closed.",
+                )
             continue
         if tok == "exec":
             idx += 1
@@ -1097,11 +1164,21 @@ def _strip_bash_wrappers(
             continue
         if tok == "nice":
             idx += 1
-            if idx < len(tokens):
-                if tokens[idx] == "-n" and idx + 1 < len(tokens):
-                    idx += 2
-                elif re.match(r"^-\d+$", tokens[idx]):
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                sub = tokens[idx]
+                if sub == "--":
                     idx += 1
+                    break
+                if sub in ("-n", "--adjustment") and idx + 1 < len(tokens):
+                    idx += 2
+                    continue
+                if sub.startswith("--adjustment=") or re.match(r"^-n\d+$", sub) or re.match(r"^-\d+$", sub):
+                    idx += 1
+                    continue
+                return idx, env_values, cur_cwd, (
+                    "bash_unparseable_wrapper",
+                    f"Unsupported `nice` flag {sub!r}; failing closed.",
+                )
             continue
         if tok == "timeout":
             idx += 1
@@ -1220,7 +1297,7 @@ def _extract_shell_c_script(cmd_tokens: list[str]) -> tuple[str | None, bool]:
                 end_of_opts = True
                 i += 1
                 continue
-            if arg in ("-o", "+o", "--rcfile", "--init-file"):
+            if arg in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
                 i += 2
                 continue
             if arg in ("--command",) or (
@@ -1547,6 +1624,16 @@ def _extract_string_values(obj: Any) -> list[str]:
     return out
 
 
+_QUERY_ARG_KEYS = frozenset({
+    "query",
+    "q",
+    "search_query",
+    "keywords",
+    "term",
+    "prompt",
+})
+
+
 def _is_path_key(key_lower: str) -> bool:
     return key_lower in _PATH_ARG_KEYS or key_lower.endswith(_PATH_ARG_SUFFIXES)
 
@@ -1555,9 +1642,30 @@ def _is_url_key(key_lower: str) -> bool:
     return key_lower in _URL_ARG_KEYS or key_lower.endswith(_URL_ARG_SUFFIXES)
 
 
-def _is_network_mcp_tool(tool_name: str) -> bool:
+def _is_query_key(key_lower: str) -> bool:
+    return key_lower in _QUERY_ARG_KEYS
+
+
+def _has_url_key_recursive(node: Any) -> bool:
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if isinstance(key, str) and _is_url_key(key.lower()):
+                return True
+            if _has_url_key_recursive(val):
+                return True
+    elif isinstance(node, list):
+        for item in node:
+            if _has_url_key_recursive(item):
+                return True
+    return False
+
+
+def _is_network_mcp_tool(tool_name: str, tool_input: dict[str, Any]) -> tuple[bool, bool]:
+    """Return ``(is_network_by_name, has_url_arg)``."""
     lower_name = tool_name.lower()
-    return any(hint in lower_name for hint in _NETWORK_TOOL_HINTS)
+    by_name = any(hint in lower_name for hint in _NETWORK_TOOL_HINTS)
+    has_url = _has_url_key_recursive(tool_input)
+    return by_name, has_url
 
 
 def _evaluate_mcp_or_generic(
@@ -1573,7 +1681,7 @@ def _evaluate_mcp_or_generic(
             )
         return None, []
 
-    is_network = _is_network_mcp_tool(tool_name)
+    is_network_by_name, has_url_arg = _is_network_mcp_tool(tool_name, tool_input)
     id_matches: list[str] = []
 
     def _walk(node: Any, key_hint: str | None = None) -> tuple[str, str] | None:
@@ -1617,7 +1725,9 @@ def _evaluate_mcp_or_generic(
                     f"Network URL argument {key_hint!r} contains identifying string {node_ids[0]!r}.",
                 )
 
-        if is_network and node_ids:
+        if node_ids and (
+            is_network_by_name or (has_url_arg and key_hint is not None and _is_query_key(key_hint))
+        ):
             return (
                 f"identifying_string:{node_ids[0]}",
                 f"Network MCP argument {key_hint or '<value>'!r} contains identifying string {node_ids[0]!r}.",

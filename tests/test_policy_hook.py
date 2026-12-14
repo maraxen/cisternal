@@ -1217,3 +1217,100 @@ class TestAdversarialAuditFixes:
         times_ms.sort()
         p95 = times_ms[int(0.95 * len(times_ms))]
         assert p95 < 150.0, f"Policy hook p95 latency {p95:.2f}ms >= 150ms"
+
+    def test_delta_p0_1_wildcard_followed_by_dotdot_traversal_denied(
+        self, tmp_path: Path
+    ) -> None:
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+
+        for tool_name, tool_input in (
+            ("Glob", {"pattern": "/tmp/wor*/../upstream/*.py"}),
+            ("Glob", {"pattern": "/tmp/work/*/../upstream/*.py"}),
+            ("Grep", {"path": "/tmp", "glob": "wor*/../upstream/*.py", "pattern": "SECRET"}),
+            ("Bash", {"command": "cat /tmp/wor*/../upstream/core.py"}),
+            ("Bash", {"command": "cat /tmp/work/*/../upstream/core.py"}),
+        ):
+            d = evaluate_policy(
+                {"session_id": "s-dp01", "tool_name": tool_name, "tool_input": tool_input},
+                policy,
+            )
+            assert not d.allowed, f"{tool_name} {tool_input} should fail closed"
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "bash -O extglob -c 'cat \"$X\"'",
+            "bash +O extglob -c 'cat \"$X\"'",
+            "bash -c -O extglob 'cat \"$X\"'",
+        ],
+    )
+    def test_delta_p0_2_bash_shopt_before_c_denied(self, tmp_path: Path, cmd: str) -> None:
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+        d = evaluate_policy(
+            {"session_id": "s-dp02", "tool_name": "Bash", "tool_input": {"command": cmd}},
+            policy,
+        )
+        assert not d.allowed
+
+    def test_delta_p1_1_nested_url_key_network_mcp_denied(self, tmp_path: Path) -> None:
+        policy = _make_policy(
+            tmp_path / "upstream",
+            identifying_strings=("upstream_pkg",),
+            cwd=str(tmp_path),
+        )
+        d = evaluate_policy(
+            {
+                "session_id": "s-dp11",
+                "tool_name": "mcp__custom__lookup",
+                "tool_input": {
+                    "request": {
+                        "endpoint": "https://example.com",
+                        "query": "upstream_pkg",
+                    }
+                },
+            },
+            policy,
+        )
+        assert not d.allowed
+        assert d.matched_rule == "identifying_string:upstream_pkg"
+
+    def test_delta_p1_2_wrapper_flags_and_shell_control_keywords_denied(
+        self, tmp_path: Path
+    ) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        marker = work / ".bathos-cleanroom.toml"
+        marker.write_text("record_id = 'r1'\n", encoding="utf-8")
+        policy = _make_policy(
+            Path("/tmp/upstream"),
+            write_denied_paths=(str(marker),),
+            cwd=str(work),
+        )
+
+        for cmd in (
+            f"time -p rm {marker}",
+            f"command -p rm {marker}",
+            f"nice --adjustment=10 rm {marker}",
+            f"if true; then rm {marker}; fi",
+            f"! rm {marker}",
+            "if cd /tmp; then cat upstream/core.py; fi",
+        ):
+            d = evaluate_policy(
+                {"session_id": "s-dp12", "tool_name": "Bash", "tool_input": {"command": cmd}},
+                policy,
+            )
+            assert not d.allowed, f"Command should be denied: {cmd}"
+
+    def test_delta_p2_1_escaped_space_inside_brace_expansion_denied(
+        self, tmp_path: Path
+    ) -> None:
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+        d = evaluate_policy(
+            {
+                "session_id": "s-dp21",
+                "tool_name": "Bash",
+                "tool_input": {"command": r"cat /tmp/{a\ b,upstream}/core.py"},
+            },
+            policy,
+        )
+        assert not d.allowed
