@@ -782,3 +782,438 @@ identifying_strings = ["upstream_pkg"]
         )
         assert isinstance(d, PolicyDecision)
         assert d.to_hook_output() is None
+
+
+class TestAdversarialAuditFixes:
+    """Negative-control tests for every P0, P1, and P2 finding from the adversarial audit."""
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cat /tmp/[u]pstream/core.py",
+            "cat /tmp/up*/*.py",
+            "cat /tmp/upstrea?/core.py",
+            "ls /tmp/up*",
+        ],
+    )
+    def test_p0_1_bash_wildcard_glob_paths_denied(self, tmp_path: Path, cmd: str) -> None:
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+        d = evaluate_policy(
+            {"session_id": "s-p01", "tool_name": "Bash", "tool_input": {"command": cmd}},
+            policy,
+        )
+        assert not d.allowed
+        assert d.decision == "deny"
+
+    def test_p0_2_glob_and_grep_wildcard_before_subpath_and_braces_denied(
+        self, tmp_path: Path
+    ) -> None:
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+
+        for tool_name, tool_input in (
+            ("Glob", {"pattern": "/tmp/u*/*.py"}),
+            ("Glob", {"pattern": "/tmp/[u]pstream/core.py"}),
+            ("Glob", {"pattern": "{/tmp/upstream,/tmp/work}/*.py"}),
+            ("Glob", {"pattern": "/tmp/**/core.py"}),
+            ("Grep", {"path": "/tmp", "glob": "[u]pstream/*.py", "pattern": "SECRET"}),
+            ("Grep", {"path": "/tmp", "glob": "{upstream,work}/*.py", "pattern": "SECRET"}),
+        ):
+            d = evaluate_policy(
+                {"session_id": "s-p02", "tool_name": tool_name, "tool_input": tool_input},
+                policy,
+            )
+            assert not d.allowed, f"{tool_name} {tool_input} should be denied"
+
+        # Sibling allowed globs remain permitted
+        assert evaluate_policy(
+            {"session_id": "s-p02", "tool_name": "Glob", "tool_input": {"pattern": "/tmp/work/*.py"}},
+            policy,
+        ).allowed
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "(cd /tmp && cat upstream/core.py)",
+            "{ cd /tmp && cat upstream/core.py; }",
+            "cd -P /tmp && cat upstream/core.py",
+            "cd -- /tmp && cat upstream/core.py",
+            "env -C /tmp cat upstream/core.py",
+            "env --chdir=/tmp cat upstream/core.py",
+            "env -Z cat /tmp/work/ok.py",
+        ],
+    )
+    def test_p0_3_bash_subshell_brace_group_cd_flags_and_env_chdir(
+        self, tmp_path: Path, cmd: str
+    ) -> None:
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+        d = evaluate_policy(
+            {"session_id": "s-p03", "tool_name": "Bash", "tool_input": {"command": cmd}},
+            policy,
+        )
+        assert not d.allowed, f"Command should be denied: {cmd}"
+
+    def test_p0_3_subshell_cd_does_not_leak_to_following_command(self, tmp_path: Path) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "ok.py").write_text("x = 1\n", encoding="utf-8")
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(work))
+        d = evaluate_policy(
+            {
+                "session_id": "s-p03-iso",
+                "tool_name": "Bash",
+                "tool_input": {"command": "(cd /tmp && ls work) && cat ok.py"},
+            },
+            policy,
+        )
+        assert d.allowed
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "bash -c -- 'cat \"$X\"'",
+            "bash -c -l 'cat \"$X\"'",
+            "exec sh -c 'cat \"$X\"'",
+            "find /tmp/work -exec sh -c 'cat \"$X\"' _ {} +",
+            "echo x | xargs sh -c 'cat \"$X\"'",
+        ],
+    )
+    def test_p0_4_bash_nested_shell_exec_and_find_exec_denied(
+        self, tmp_path: Path, cmd: str
+    ) -> None:
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+        d = evaluate_policy(
+            {"session_id": "s-p04", "tool_name": "Bash", "tool_input": {"command": cmd}},
+            policy,
+        )
+        assert not d.allowed, f"Command should be denied: {cmd}"
+
+    def test_p0_5_bash_brace_expansion_fail_closed(self, tmp_path: Path) -> None:
+        many_opts = ",".join(f"x{i}" for i in range(65))
+        cmds = [
+            "cat /tmp/{up{stream,load},other}/core.py",
+            f"cat /tmp/{{{many_opts},upstream}}/core.py",
+            "cat /tmp/{foo}{/tmp/upstream,/tmp/work}/core.py",
+            "cat /tmp/upstrea{l..n}/core.py",
+        ]
+        # Note: {foo}{upstream,other} under /tmp/ -> also test flag={foo}:/tmp/{upstream,other}
+        cmds.append("cat --file={foo}:/tmp/{upstream,other}/core.py")
+
+        policy = _make_policy(Path("/tmp/upstream"), cwd=str(tmp_path))
+        for cmd in cmds:
+            d = evaluate_policy(
+                {"session_id": "s-p05", "tool_name": "Bash", "tool_input": {"command": cmd}},
+                policy,
+            )
+            assert not d.allowed, f"Brace command should fail closed or match: {cmd}"
+
+        # Python dict literal inside quotes with spaces is harmless
+        assert evaluate_policy(
+            {
+                "session_id": "s-p05",
+                "tool_name": "Bash",
+                "tool_input": {"command": "python -c \"d = {'a': 1, 'b': 2}; print(d)\""},
+            },
+            policy,
+        ).allowed
+
+    def test_p0_6_multiedit_and_bash_deletion_on_write_denied_paths(
+        self, tmp_path: Path
+    ) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        marker = work / ".bathos-cleanroom.toml"
+        marker.write_text("record_id = 'r1'\n", encoding="utf-8")
+        policy = _make_policy(
+            tmp_path / "upstream",
+            write_denied_paths=(str(marker),),
+            cwd=str(work),
+        )
+
+        # MultiEdit targeting marker -> denied
+        assert not evaluate_policy(
+            {
+                "session_id": "s-p06",
+                "tool_name": "MultiEdit",
+                "tool_input": {
+                    "file_path": str(marker),
+                    "edits": [{"old_string": "r1", "new_string": "r2"}],
+                },
+            },
+            policy,
+        ).allowed
+
+        # MultiEdit on allowed file with new_string naming /tmp/upstream -> denied
+        assert not evaluate_policy(
+            {
+                "session_id": "s-p06",
+                "tool_name": "MultiEdit",
+                "tool_input": {
+                    "file_path": str(work / "clean.py"),
+                    "edits": [{"old_string": "pass", "new_string": f"open('{tmp_path}/upstream/x')"}],
+                },
+            },
+            policy,
+        ).allowed
+
+        # Bash deletion / mutation verbs -> denied
+        for cmd in (
+            f"unlink {marker}",
+            f"shred {marker}",
+            f"time rm -f {marker}",
+            f"find {work} -name '.bathos-cleanroom.toml' -delete",
+            f"echo {marker} | xargs rm",
+            f"echo x>{marker}",
+        ):
+            d = evaluate_policy(
+                {"session_id": "s-p06", "tool_name": "Bash", "tool_input": {"command": cmd}},
+                policy,
+            )
+            assert not d.allowed, f"Mutating command on write_denied_path should be denied: {cmd}"
+
+    def test_p1_1_webfetch_proxy_urls_and_percent_encoding_denied(self, tmp_path: Path) -> None:
+        policy = _make_policy(
+            tmp_path / "upstream",
+            denied_urls=("https://github.com/org/repo",),
+            identifying_strings=("upstream_pkg",),
+        )
+
+        # Proxy URL embedding denied URL
+        d1 = evaluate_policy(
+            {
+                "session_id": "s-p11",
+                "tool_name": "WebFetch",
+                "tool_input": {"url": "https://r.jina.ai/https://github.com/org/repo"},
+            },
+            policy,
+        )
+        assert not d1.allowed
+
+        # Percent-encoded identifying string in URL and query
+        d2 = evaluate_policy(
+            {
+                "session_id": "s-p11",
+                "tool_name": "WebFetch",
+                "tool_input": {"url": "https://example.com/docs/upstream%5Fpkg"},
+            },
+            policy,
+        )
+        assert not d2.allowed
+
+        d3 = evaluate_policy(
+            {
+                "session_id": "s-p11",
+                "tool_name": "WebSearch",
+                "tool_input": {"query": "upstream%5Fpkg%20api"},
+            },
+            policy,
+        )
+        assert not d3.allowed
+
+    def test_p1_2_network_mcp_hints_nested_and_no_sibling_id_leak(self, tmp_path: Path) -> None:
+        policy = _make_policy(
+            tmp_path / "upstream",
+            identifying_strings=("upstream_pkg",),
+            cwd=str(tmp_path),
+        )
+
+        # Network MCP tools with non-query parameter names still deny identifying strings
+        for tool_name, tool_input in (
+            ("mcp__github__get_repo", {"owner": "someone", "repo": "upstream_pkg"}),
+            ("mcp__firecrawl__scrape", {"request": {"target": "upstream_pkg docs"}}),
+            ("mcp__pypi__package_info", {"package": "upstream_pkg"}),
+        ):
+            d = evaluate_policy(
+                {"session_id": "s-p12", "tool_name": tool_name, "tool_input": tool_input},
+                policy,
+            )
+            assert not d.allowed, f"{tool_name} should deny identifying string"
+
+        # Local MCP tool: sibling key with identifying string must NOT falsely poison a URL key
+        local_d = evaluate_policy(
+            {
+                "session_id": "s-p12",
+                "tool_name": "mcp__local__notes",
+                "tool_input": {
+                    "note": "upstream_pkg",
+                    "url": "https://example.com/unrelated-safe-url",
+                },
+            },
+            policy,
+        )
+        assert local_d.allowed
+        assert local_d.identifying_matches == ("upstream_pkg",)
+
+    def test_p1_3_cli_hook_fail_closed_on_bad_stdin_and_missing_policy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # policy-check without --policy returns non-zero (2)
+        err_buf = io.StringIO()
+        monkeypatch.setattr(sys, "stderr", err_buf)
+        monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+        assert cli_hook_main(["policy-check"]) == 2
+        assert "requires --policy" in err_buf.getvalue()
+
+        # pre-tool-use with active enforce policy fails closed on empty / invalid JSON stdin
+        policy_file = tmp_path / "p.toml"
+        policy_file.write_text('mode = "enforce"\ndenied_paths = ["/tmp/upstream"]\n', encoding="utf-8")
+        for bad_stdin in ("", "not-json{", "[]"):
+            monkeypatch.setattr(sys, "stdin", io.StringIO(bad_stdin))
+            out_buf = io.StringIO()
+            monkeypatch.setattr(sys, "stdout", out_buf)
+            assert cli_hook_main(["pre-tool-use", "--policy", str(policy_file)]) == 0
+            doc = json.loads(out_buf.getvalue().strip())
+            assert doc["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    def test_p1_4_p1_5_redirection_without_space_localized_quote_file_uri_and_quoted_gh(
+        self, tmp_path: Path
+    ) -> None:
+        policy = _make_policy(
+            Path("/tmp/upstream"),
+            denied_urls=("https://github.com/org/repo",),
+            cwd="/tmp",
+        )
+
+        # cat<upstream/core.py (no space)
+        assert not evaluate_policy(
+            {"session_id": "s-p14", "tool_name": "Bash", "tool_input": {"command": "cat<upstream/core.py"}},
+            policy,
+        ).allowed
+
+        # cat $"upstream/core.py"
+        assert not evaluate_policy(
+            {"session_id": "s-p14", "tool_name": "Bash", "tool_input": {"command": 'cat $"upstream/core.py"'}},
+            policy,
+        ).allowed
+
+        # Case-insensitive FILE:// URI
+        assert not evaluate_policy(
+            {
+                "session_id": "s-p14",
+                "tool_name": "Read",
+                "tool_input": {"file_path": "FILE:///tmp/upstream/core.py"},
+            },
+            policy,
+        ).allowed
+
+        # Quoted gh repo clone in Write content
+        assert not evaluate_policy(
+            {
+                "session_id": "s-p15",
+                "tool_name": "Write",
+                "tool_input": {
+                    "file_path": str(tmp_path / "run.sh"),
+                    "content": 'gh repo clone "org/repo"\n',
+                },
+            },
+            policy,
+        ).allowed
+
+    def test_p2_1_edit_removes_leaked_path_or_mentions_write_denied_allowed(
+        self, tmp_path: Path
+    ) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        marker = work / ".bathos-cleanroom.toml"
+        policy = _make_policy(
+            Path("/tmp/upstream"),
+            write_denied_paths=(str(marker),),
+            cwd=str(work),
+        )
+
+        # Removing /tmp/upstream from a file (only in old_string) should be allowed
+        d1 = evaluate_policy(
+            {
+                "session_id": "s-p21",
+                "tool_name": "Edit",
+                "tool_input": {
+                    "file_path": str(work / "clean.py"),
+                    "old_string": "open('/tmp/upstream/x')",
+                    "new_string": "open('local.txt')",
+                },
+            },
+            policy,
+        )
+        assert d1.allowed
+
+        # Docs/tests mentioning write_denied_path in new_string should be allowed
+        d2 = evaluate_policy(
+            {
+                "session_id": "s-p21",
+                "tool_name": "Edit",
+                "tool_input": {
+                    "file_path": str(work / "README.md"),
+                    "old_string": "todo",
+                    "new_string": f"Config lives at {marker}",
+                },
+            },
+            policy,
+        )
+        assert d2.allowed
+
+    def test_p2_2_p2_4_shell_comments_and_read_glob_identifying_matches(
+        self, tmp_path: Path
+    ) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        log_path = tmp_path / "p2.jsonl"
+        policy = _make_policy(
+            tmp_path / "upstream",
+            identifying_strings=("upstream_pkg",),
+            cwd=str(work),
+        )
+
+        # # comment with apostrophe does not falsely fail as unclosed quote
+        assert evaluate_policy(
+            {
+                "session_id": "s-p22",
+                "tool_name": "Bash",
+                "tool_input": {"command": "echo ok # don't fail here"},
+            },
+            policy,
+        ).allowed
+
+        # Read and Glob record identifying_matches consistently
+        assert handle_policy_hook(
+            {
+                "session_id": "s-p24",
+                "tool_name": "Read",
+                "tool_input": {"file_path": str(work / "upstream_pkg_notes.md")},
+            },
+            policy,
+            log_path=log_path,
+        ) is None
+        assert handle_policy_hook(
+            {
+                "session_id": "s-p24",
+                "tool_name": "Glob",
+                "tool_input": {"pattern": "*upstream_pkg*", "path": str(work)},
+            },
+            policy,
+            log_path=log_path,
+        ) is None
+        recs = _read_jsonl(log_path)
+        assert [r["identifying_matches"] for r in recs] == [["upstream_pkg"], ["upstream_pkg"]]
+
+    def test_cold_start_and_eval_latency_under_150ms(self, tmp_path: Path) -> None:
+        import time
+
+        upstream = tmp_path / "upstream"
+        upstream.mkdir()
+        policy = _make_policy(upstream, cwd=str(tmp_path))
+        log_path = tmp_path / "perf.jsonl"
+        times_ms: list[float] = []
+        for idx in range(50):
+            t0 = time.perf_counter()
+            handle_policy_hook(
+                {
+                    "session_id": "s-perf",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": f"cat {tmp_path}/ok_{idx}.py && git status"},
+                },
+                policy,
+                log_path=log_path,
+            )
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
+        times_ms.sort()
+        p95 = times_ms[int(0.95 * len(times_ms))]
+        assert p95 < 150.0, f"Policy hook p95 latency {p95:.2f}ms >= 150ms"

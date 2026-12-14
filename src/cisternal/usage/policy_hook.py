@@ -2,9 +2,9 @@
 
 Evaluates tool calls against a deny policy (paths, write-denied paths, repo/mirror
 URLs, and identifying strings) across the full §5.3 tool surface:
-``Read``, ``Edit``, ``Write``, ``NotebookRead``, ``NotebookEdit``, ``Grep``,
-``Glob``, ``WebFetch``, ``WebSearch``, ``Bash``, and MCP tools carrying path,
-workspace, URL, URI, or query arguments.
+``Read``, ``Edit``, ``MultiEdit``, ``Write``, ``NotebookRead``, ``NotebookEdit``,
+``Grep``, ``Glob``, ``WebFetch``, ``WebSearch``, ``Bash``, and MCP tools carrying
+path, workspace, URL, URI, or query arguments.
 
 Stdlib + ``cisternal.usage.paths`` only to stay well within the 150 ms hook
 cold-start budget.
@@ -24,7 +24,7 @@ import re
 import shlex
 import tomllib
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, unquote_plus, urlparse
 
 from cisternal.usage.paths import atomic_append_jsonl, resolve_sessions_dir
 
@@ -48,10 +48,9 @@ POLICY_LOG_MAX_FILE_BYTES: int = 64 * 1024 * 1024  # 64 MiB
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 _FILE_READ_TOOLS = frozenset({"Read", "NotebookRead"})
-_FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
+_FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 _SEARCH_TOOLS = frozenset({"Grep", "Glob"})
 _WEB_TOOLS = frozenset({"WebFetch", "WebSearch"})
-_COVERED_LOCAL_TOOLS = _FILE_READ_TOOLS | _FILE_WRITE_TOOLS | _SEARCH_TOOLS | frozenset({"Bash"})
 
 _PATH_ARG_KEYS = frozenset({
     "path",
@@ -98,15 +97,6 @@ _URL_ARG_KEYS = frozenset({
 })
 _URL_ARG_SUFFIXES = ("_url", "_urls", "_uri", "_uris")
 
-_QUERY_ARG_KEYS = frozenset({
-    "query",
-    "q",
-    "search_query",
-    "keywords",
-    "term",
-    "prompt",
-})
-
 _NETWORK_TOOL_HINTS = (
     "web",
     "fetch",
@@ -124,12 +114,25 @@ _NETWORK_TOOL_HINTS = (
     "ddg",
     "duckduckgo",
     "context7",
+    "github",
+    "firecrawl",
+    "jina",
+    "playwright",
+    "puppeteer",
+    "scrape",
+    "crawl",
+    "pypi",
+    "npm",
 )
 
 _SHELL_BINARIES = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish"})
 _MUTATING_VERBS = frozenset({
     "rm",
     "rmdir",
+    "unlink",
+    "shred",
+    "wipe",
+    "srm",
     "mv",
     "cp",
     "tee",
@@ -163,16 +166,18 @@ _EMBEDDED_URL_RE = re.compile(
 _EMBEDDED_PATH_RE = re.compile(
     r"file://[^\s\"'<>()\[\]{},;]+|"
     r"(?:~|\.\.?)(?:/[^\s\"'`<>()\[\]{},;:]*)+|"
-    r"/[^\s\"'`<>()\[\]{},;:]*"
+    r"/[^\s\"'`<>()\[\]{},;:]*",
+    re.IGNORECASE,
 )
 _GH_REPO_CLONE_RE = re.compile(
     r"\bgh\s+repo\s+clone\s+(?:-[A-Za-z0-9]+\s+|--[A-Za-z0-9-]+(?:=\S+|\s+\S+)?\s+)*"
-    r"([^\s\"';|&<>()]+)"
+    r"(?:[\"']([^\"'\s;|&<>()]+)[\"']|([^\s\"';|&<>()]+))"
 )
 _REDIR_PREFIX_RE = re.compile(r"^[0-9]*[<>]+")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
 _VAR_AFTER_DOLLAR_RE = re.compile(r"^[A-Za-z_{(@*#?!0-9-]")
 _SCP_GIT_RE = re.compile(r"^([A-Za-z0-9._-]+)@([A-Za-z0-9.-]+):(.+)$")
+_BRACE_SEQ_RE = re.compile(r"^[A-Za-z0-9_+-]+\.\.[A-Za-z0-9_+-]+(?:\.\.-?\d+)?$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +196,9 @@ class PathUrlPolicy:
 
     def __post_init__(self) -> None:
         if self.mode not in VALID_MODES:
-            raise ValueError(f"Invalid policy mode {self.mode!r}; expected one of {sorted(VALID_MODES)}")
+            raise ValueError(
+                f"Invalid policy mode {self.mode!r}; expected one of {sorted(VALID_MODES)}"
+            )
 
     @classmethod
     def from_dict(
@@ -306,7 +313,6 @@ def load_policy(path: Path | str) -> PathUrlPolicy:
         try:
             doc = tomllib.loads(text)
         except tomllib.TOMLDecodeError:
-            # Allow extensionless JSON policy files too.
             doc = json.loads(text)
 
     if not isinstance(doc, dict):
@@ -317,13 +323,13 @@ def load_policy(path: Path | str) -> PathUrlPolicy:
 def canonicalize_path(raw_path: str, *, cwd: str | None = None) -> str:
     """Resolve *raw_path* to a symlink-canonical absolute path.
 
-    Handles ``file://`` URIs, ``~`` expansion, relative paths anchored to *cwd*,
-    and non-existent leaf paths under symlinked parent directories.
+    Handles case-insensitive ``file://`` URIs, ``~`` expansion, relative paths
+    anchored to *cwd*, and non-existent leaf paths under symlinked parent directories.
     """
     if "\x00" in raw_path:
         raise ValueError("Path contains NUL byte")
     candidate = raw_path
-    if candidate.startswith("file://"):
+    if candidate[:7].lower() == "file://":
         parsed = urlparse(candidate)
         candidate = unquote(parsed.path)
         if not candidate:
@@ -345,13 +351,16 @@ def _is_path_under(candidate_real: str, denied_real: str) -> bool:
     return candidate_real.startswith(prefix)
 
 
+def _has_glob_meta(text: str) -> bool:
+    return any(ch in text for ch in ("*", "?", "["))
+
+
 def normalize_url(raw_url: str) -> str | None:
     """Normalize a URL, ``git@host:owner/repo``, or ``gh`` repo spec to ``host/path``."""
     text = raw_url.strip()
     if not text or "\x00" in text:
         return None
 
-    # SCP-style git remote: git@github.com:owner/repo.git
     scp_match = _SCP_GIT_RE.match(text)
     if scp_match and "://" not in text:
         host = scp_match.group(2).lower()
@@ -494,26 +503,219 @@ def _match_path(
     return None
 
 
-def _match_url(raw_url: str, compiled: _CompiledPolicy) -> tuple[str, str] | None:
-    norm = normalize_url(raw_url)
-    if norm is None:
-        return None
-    for denied_norm, orig in compiled.denied_urls:
-        if _url_matches(norm, denied_norm):
-            return (
-                f"denied_url:{orig}",
-                f"URL {raw_url!r} matches denied URL {orig!r}.",
+def _glob_segments_overlap(pat_segs: list[str], den_segs: list[str]) -> bool:
+    """Return True if glob segments *pat_segs* can match *den_segs* or anything inside it."""
+    m, n = len(pat_segs), len(den_segs)
+    memo: dict[tuple[int, int, bool], bool] = {}
+
+    def _rec(i: int, j: int, used_wild: bool) -> bool:
+        key = (i, j, used_wild)
+        if key in memo:
+            return memo[key]
+        if j == n:
+            memo[key] = True
+            return True
+        if i == m:
+            memo[key] = used_wild
+            return used_wild
+        p = pat_segs[i]
+        if p == "**":
+            res = _rec(i + 1, j, True) or _rec(i, j + 1, True)
+        elif fnmatch.fnmatchcase(den_segs[j], p):
+            res = _rec(i + 1, j + 1, used_wild or _has_glob_meta(p))
+        else:
+            res = False
+        memo[key] = res
+        return res
+
+    return _rec(0, 0, False)
+
+
+def _expand_brace_token(token: str, *, limit: int = 64) -> tuple[list[str], bool]:
+    """Expand bash brace expressions safely; return ``(variants, failed_closed)``."""
+    pos = 0
+    n = len(token)
+    while pos < n:
+        start = token.find("{", pos)
+        if start == -1:
+            return [token], False
+
+        depth = 1
+        i = start + 1
+        has_nested = False
+        while i < n and depth > 0:
+            if token[i] == "{":
+                has_nested = True
+                depth += 1
+            elif token[i] == "}":
+                depth -= 1
+            i += 1
+
+        if depth != 0:
+            # Unclosed '{' without matching '}'
+            return [token], False
+
+        end = i - 1
+        inner = token[start + 1 : end]
+        if any(ch.isspace() for ch in inner):
+            pos = end + 1
+            continue
+
+        if has_nested:
+            return [], True
+
+        if _BRACE_SEQ_RE.match(inner):
+            return [], True
+
+        if "," not in inner:
+            pos = end + 1
+            continue
+
+        options = inner.split(",")
+        if len(options) > limit:
+            return [], True
+
+        prefix = token[:start]
+        suffix = token[end + 1 :]
+        tail_variants, tail_failed = _expand_brace_token(suffix, limit=limit)
+        if tail_failed:
+            return [], True
+
+        results: list[str] = []
+        for opt in options:
+            for tail in tail_variants:
+                results.append(prefix + opt + tail)
+                if len(results) > limit:
+                    return [], True
+        return results, False
+
+    return [token], False
+
+
+def _match_glob_or_path(
+    raw_pattern: str,
+    compiled: _CompiledPolicy,
+    *,
+    cwd: str,
+    include_write_denied: bool = False,
+) -> tuple[str, str] | None:
+    """Evaluate a path or glob/brace pattern against denied (and optionally write-denied) roots."""
+    variants, brace_failed = _expand_brace_token(raw_pattern)
+    if brace_failed:
+        return (
+            "unexpandable_brace",
+            f"Brace expression in {raw_pattern!r} cannot be expanded safely; failing closed.",
+        )
+
+    roots: list[tuple[str, str, str]] = [
+        (d_real, orig, "denied_path") for d_real, orig in compiled.denied_roots
+    ]
+    if include_write_denied:
+        roots.extend(
+            (d_real, orig, "write_denied_path")
+            for d_real, orig in compiled.write_denied_roots
+        )
+
+    for variant in variants:
+        if not variant:
+            continue
+        if not _has_glob_meta(variant):
+            hit = _match_path(
+                variant, compiled, cwd=cwd, include_write_denied=include_write_denied
             )
+            if hit is not None:
+                return hit
+            continue
+
+        candidate = variant
+        if candidate[:7].lower() == "file://":
+            parsed = urlparse(candidate)
+            candidate = unquote(parsed.path)
+            if not candidate:
+                return ("invalid_path", f"Empty path in file URI: {variant!r}")
+
+        if candidate == "~" or candidate.startswith("~/"):
+            candidate = os.path.expanduser("~") + candidate[1:]
+        if not os.path.isabs(candidate):
+            candidate = os.path.join(cwd, candidate)
+
+        w_idx = len(candidate)
+        for ch in ("*", "?", "["):
+            idx = candidate.find(ch)
+            if idx != -1 and idx < w_idx:
+                w_idx = idx
+
+        static_part = candidate[:w_idx]
+        wild_part = candidate[w_idx:]
+        try:
+            if static_part.endswith(os.sep):
+                canon_dir = canonicalize_path(static_part, cwd=cwd)
+                canon_pattern = os.path.join(canon_dir, wild_part)
+            else:
+                dir_part, _, file_prefix = static_part.rpartition(os.sep)
+                canon_dir = canonicalize_path(dir_part or os.sep, cwd=cwd)
+                canon_pattern = os.path.join(canon_dir, file_prefix + wild_part)
+        except ValueError as exc:
+            return ("invalid_path", f"Pattern {variant!r} could not be resolved: {exc}")
+
+        pat_segs = [s for s in canon_pattern.split(os.sep) if s]
+        for denied_real, orig, rule_kind in roots:
+            den_segs = [s for s in denied_real.split(os.sep) if s]
+            if _glob_segments_overlap(pat_segs, den_segs):
+                return (
+                    f"{rule_kind}:{orig}",
+                    f"Pattern {variant!r} (resolved prefix: {canon_pattern}) overlaps protected path {orig!r}.",
+                )
+    return None
+
+
+def _match_url(raw_url: str, compiled: _CompiledPolicy) -> tuple[str, str] | None:
+    candidates: list[str] = [raw_url]
+    decoded = unquote(raw_url)
+    if decoded != raw_url:
+        candidates.append(decoded)
+
+    for text in (raw_url, decoded):
+        for match in _EMBEDDED_URL_RE.finditer(text):
+            sub = match.group(0)
+            if sub not in candidates:
+                candidates.append(sub)
+        # Also detect URLs nested after a proxy path slash, e.g.
+        # https://r.jina.ai/https://github.com/org/repo
+        if "://" in text:
+            tail_idx = text.find("://") + 3
+            for sub_match in _EMBEDDED_URL_RE.finditer(text, pos=tail_idx):
+                sub = sub_match.group(0)
+                if sub not in candidates:
+                    candidates.append(sub)
+
+    for cand in candidates:
+        norm = normalize_url(cand)
+        if norm is None:
+            continue
+        for denied_norm, orig in compiled.denied_urls:
+            if _url_matches(norm, denied_norm):
+                return (
+                    f"denied_url:{orig}",
+                    f"URL {raw_url!r} matches denied URL {orig!r}.",
+                )
     return None
 
 
 def _find_identifying_matches(text: str, compiled: _CompiledPolicy) -> list[str]:
     if not text or not compiled.identifying_strings:
         return []
-    lowered = text.lower()
+    forms = [text.lower()]
+    decoded = unquote_plus(text).lower()
+    if decoded != forms[0]:
+        forms.append(decoded)
+    decoded_raw = unquote(text).lower()
+    if decoded_raw not in forms:
+        forms.append(decoded_raw)
+
     found: list[str] = []
     for needle_lower, orig in compiled.identifying_strings:
-        if needle_lower in lowered and orig not in found:
+        if any(needle_lower in form for form in forms) and orig not in found:
             found.append(orig)
     return found
 
@@ -537,18 +739,19 @@ def _scan_text_references(
             return hit, id_matches
 
     for gh_match in _GH_REPO_CLONE_RE.finditer(text):
-        gh_url = _gh_repo_spec_to_url(gh_match.group(1))
+        target = gh_match.group(1) or gh_match.group(2) or ""
+        gh_url = _gh_repo_spec_to_url(target)
         if gh_url is not None:
             for denied_norm, orig in compiled.denied_urls:
                 if _url_matches(gh_url, denied_norm):
                     return (
                         f"denied_url:{orig}",
-                        f"`gh repo clone {gh_match.group(1)}` matches denied URL {orig!r}.",
+                        f"`gh repo clone {target}` matches denied URL {orig!r}.",
                     ), id_matches
 
     for path_match in _EMBEDDED_PATH_RE.finditer(text):
         candidate = path_match.group(0)
-        hit = _match_path(
+        hit = _match_glob_or_path(
             candidate, compiled, cwd=cwd, include_write_denied=include_write_denied
         )
         if hit is not None:
@@ -557,39 +760,30 @@ def _scan_text_references(
     return None, id_matches
 
 
-def _expand_simple_braces(token: str, *, limit: int = 64) -> list[str]:
-    """Expand single-level ``{a,b}`` brace expressions up to *limit* variants."""
-    start = token.find("{")
-    if start == -1:
-        return [token]
-    end = token.find("}", start + 1)
-    if end == -1 or "," not in token[start + 1 : end]:
-        return [token]
-    prefix = token[:start]
-    suffix = token[end + 1 :]
-    options = token[start + 1 : end].split(",")
-    if len(options) > limit:
-        return [token]
-    expanded: list[str] = []
-    for opt in options:
-        for tail in _expand_simple_braces(suffix, limit=max(1, limit // len(options))):
-            expanded.append(prefix + opt + tail)
-            if len(expanded) >= limit:
-                return expanded
-    return expanded
+def _split_bash_fail_closed(
+    cmd: str,
+) -> tuple[list[tuple[str, str, bool]], tuple[str, str] | None]:
+    """Split *cmd* into ``(segment, separator_after, has_output_redir)`` pairs.
 
-
-def _split_bash_fail_closed(cmd: str) -> tuple[list[tuple[str, str]], tuple[str, str] | None]:
-    """Split *cmd* into ``(segment, separator_after)`` pairs, failing closed on syntax/dynamic forms.
-
-    Returns ``(segments, failure_tuple_or_None)``.
+    Fails closed on unclosed quotes, dangling escapes, unquoted/double-quoted
+    variables, substitutions, ``$'...'``, ``$"..."``, and process substitutions.
+    Tracks ``#`` comments, subshell ``(...)`` markers, and unquoted ``<``/``>`` spacing.
     """
-    segments: list[tuple[str, str]] = []
+    segments: list[tuple[str, str, bool]] = []
     current: list[str] = []
+    has_out_redir = False
     i = 0
     n = len(cmd)
     in_single = False
     in_double = False
+
+    def _flush(sep: str) -> None:
+        nonlocal current, has_out_redir
+        seg = "".join(current).strip()
+        if seg:
+            segments.append((seg, sep, has_out_redir))
+        current = []
+        has_out_redir = False
 
     while i < n:
         ch = cmd[i]
@@ -604,25 +798,44 @@ def _split_bash_fail_closed(cmd: str) -> tuple[list[tuple[str, str]], tuple[str,
         if in_double:
             if ch == "\\":
                 if i + 1 >= n:
-                    return [], ("bash_unclosed_quote", "Bash command ends with a dangling escape inside quotes.")
+                    return [], (
+                        "bash_unclosed_quote",
+                        "Bash command ends with a dangling escape inside quotes.",
+                    )
                 current.append(ch)
                 current.append(cmd[i + 1])
                 i += 2
                 continue
             if ch == "`":
-                return [], ("bash_dynamic_substitution", "Bash command uses backtick substitution, which cannot be resolved statically.")
+                return [], (
+                    "bash_dynamic_substitution",
+                    "Bash command uses backtick substitution, which cannot be resolved statically.",
+                )
             if ch == "$":
                 if i + 1 < n and cmd[i + 1] == "(":
-                    return [], ("bash_dynamic_substitution", "Bash command uses `$(...)` command substitution, which cannot be resolved statically.")
+                    return [], (
+                        "bash_dynamic_substitution",
+                        "Bash command uses `$(...)` command substitution, which cannot be resolved statically.",
+                    )
                 if i + 1 < n and _VAR_AFTER_DOLLAR_RE.match(cmd[i + 1]):
-                    return [], ("bash_variable_expansion", "Bash command uses variable expansion inside double quotes, which cannot be resolved statically.")
+                    return [], (
+                        "bash_variable_expansion",
+                        "Bash command uses variable expansion inside double quotes, which cannot be resolved statically.",
+                    )
             if ch == '"':
                 in_double = False
             current.append(ch)
             i += 1
             continue
 
-        # Outside quotes
+        # Outside quotes: shell comments starting at word boundary
+        if ch == "#" and (
+            i == 0 or cmd[i - 1] in (" ", "\t", "\n", ";", "&", "|", "(", "{")
+        ):
+            while i < n and cmd[i] != "\n":
+                i += 1
+            continue
+
         if ch == "\\":
             if i + 1 >= n:
                 return [], ("bash_unparseable", "Bash command ends with a trailing backslash.")
@@ -644,32 +857,65 @@ def _split_bash_fail_closed(cmd: str) -> tuple[list[tuple[str, str]], tuple[str,
             continue
 
         if ch == "`":
-            return [], ("bash_dynamic_substitution", "Bash command uses backtick substitution, which cannot be resolved statically.")
+            return [], (
+                "bash_dynamic_substitution",
+                "Bash command uses backtick substitution, which cannot be resolved statically.",
+            )
 
         if ch == "$":
             if i + 1 < n and cmd[i + 1] == "(":
-                return [], ("bash_dynamic_substitution", "Bash command uses `$(...)` command substitution, which cannot be resolved statically.")
+                return [], (
+                    "bash_dynamic_substitution",
+                    "Bash command uses `$(...)` command substitution, which cannot be resolved statically.",
+                )
             if i + 1 < n and cmd[i + 1] == "'":
-                return [], ("bash_dynamic_quoting", "Bash command uses `$'...'` ANSI-C quoting, which cannot be resolved statically.")
+                return [], (
+                    "bash_dynamic_quoting",
+                    "Bash command uses `$'...'` ANSI-C quoting, which cannot be resolved statically.",
+                )
+            if i + 1 < n and cmd[i + 1] == '"':
+                return [], (
+                    "bash_dynamic_quoting",
+                    'Bash command uses `$"..."` localized quoting, which cannot be resolved statically.',
+                )
             if i + 1 < n and _VAR_AFTER_DOLLAR_RE.match(cmd[i + 1]):
-                return [], ("bash_variable_expansion", "Bash command uses variable expansion, which cannot be resolved statically.")
+                return [], (
+                    "bash_variable_expansion",
+                    "Bash command uses variable expansion, which cannot be resolved statically.",
+                )
 
         if ch in ("<", ">") and i + 1 < n and cmd[i + 1] == "(":
-            return [], ("bash_dynamic_substitution", "Bash command uses process substitution, which cannot be resolved statically.")
+            return [], (
+                "bash_dynamic_substitution",
+                "Bash command uses process substitution, which cannot be resolved statically.",
+            )
 
+        # Subshell grouping '(' and ')' (keep empty '()' together if function def)
+        if ch == "(":
+            if i + 1 < n and cmd[i + 1] == ")":
+                current.append("()")
+                i += 2
+                continue
+            _flush("(")
+            segments.append(("__SUBSHELL_OPEN__", "(", False))
+            i += 1
+            continue
+
+        if ch == ")":
+            _flush(")")
+            segments.append(("__SUBSHELL_CLOSE__", ")", False))
+            i += 1
+            continue
+
+        # 2-char control operators: &&, ||
         if i + 1 < n and cmd[i : i + 2] in ("&&", "||"):
-            seg = "".join(current).strip()
-            if seg:
-                segments.append((seg, cmd[i : i + 2]))
-            current = []
+            _flush(cmd[i : i + 2])
             i += 2
             continue
 
+        # 1-char control operators: ;, |, \n
         if ch in (";", "\n", "|"):
-            seg = "".join(current).strip()
-            if seg:
-                segments.append((seg, ch))
-            current = []
+            _flush(ch)
             i += 1
             continue
 
@@ -679,10 +925,27 @@ def _split_bash_fail_closed(cmd: str) -> tuple[list[tuple[str, str]], tuple[str,
                 current.append(ch)
                 i += 1
                 continue
-            seg = "".join(current).strip()
-            if seg:
-                segments.append((seg, "&"))
-            current = []
+            _flush("&")
+            i += 1
+            continue
+
+        # Redirection operators (separate from adjacent tokens so `cat<path` and `echo x>path` tokenize cleanly)
+        if ch in ("<", ">"):
+            if i + 1 < n and cmd[i : i + 2] in (">>", "<<", "<>"):
+                op = cmd[i : i + 2]
+                if ">" in op:
+                    has_out_redir = True
+                current.extend((" ", op, " "))
+                i += 2
+                continue
+            if i + 1 < n and cmd[i + 1] == "&":
+                # fd duplication like 2>&1 or >&2
+                current.append(cmd[i : i + 2])
+                i += 2
+                continue
+            if ch == ">":
+                has_out_redir = True
+            current.extend((" ", ch, " "))
             i += 1
             continue
 
@@ -690,18 +953,24 @@ def _split_bash_fail_closed(cmd: str) -> tuple[list[tuple[str, str]], tuple[str,
         i += 1
 
     if in_single or in_double:
-        return [], ("bash_unclosed_quote", "Bash command contains an unclosed quote and cannot be parsed safely.")
+        return [], (
+            "bash_unclosed_quote",
+            "Bash command contains an unclosed quote and cannot be parsed safely.",
+        )
 
-    seg = "".join(current).strip()
-    if seg:
-        segments.append((seg, ""))
+    _flush("")
     return segments, None
 
 
-def _strip_bash_wrappers(tokens: list[str]) -> tuple[int, list[str]]:
-    """Advance past leading env assignments and wrapper commands; return (verb_idx, env_values)."""
+def _strip_bash_wrappers(
+    tokens: list[str],
+    *,
+    cwd: str,
+) -> tuple[int, list[str], str, tuple[str, str] | None]:
+    """Advance past leading env assignments and wrappers; return (verb_idx, env_values, cwd, err)."""
     idx = 0
     env_values: list[str] = []
+    cur_cwd = cwd
     while idx < len(tokens):
         tok = tokens[idx]
         if _ENV_ASSIGN_RE.match(tok):
@@ -711,16 +980,64 @@ def _strip_bash_wrappers(tokens: list[str]) -> tuple[int, list[str]]:
         if tok in ("rtk", "just", "time", "nohup", "command", "builtin"):
             idx += 1
             continue
+        if tok == "exec":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                flag = tokens[idx]
+                if flag == "--":
+                    idx += 1
+                    break
+                if flag == "-a" and idx + 1 < len(tokens):
+                    idx += 2
+                    continue
+                if flag in ("-c", "-l"):
+                    idx += 1
+                    continue
+                return idx, env_values, cur_cwd, (
+                    "bash_unparseable_wrapper",
+                    f"Unsupported `exec` flag {flag!r}; failing closed.",
+                )
+            continue
         if tok == "env":
             idx += 1
             while idx < len(tokens):
                 sub = tokens[idx]
-                if sub in ("-i", "-0", "--null"):
+                if sub == "--":
                     idx += 1
-                elif sub == "-u" and idx + 1 < len(tokens):
+                    break
+                if sub in ("-i", "-0", "--null", "-v", "--debug"):
+                    idx += 1
+                elif sub in ("-u", "--unset") and idx + 1 < len(tokens):
                     idx += 2
-                elif sub.startswith("-u"):
+                elif sub.startswith(("-u", "--unset=")):
                     idx += 1
+                elif sub in ("-C", "--chdir") and idx + 1 < len(tokens):
+                    target = tokens[idx + 1]
+                    env_values.append(target)
+                    try:
+                        cur_cwd = canonicalize_path(target, cwd=cur_cwd)
+                    except ValueError as exc:
+                        return idx, env_values, cur_cwd, (
+                            "invalid_path",
+                            f"`env {sub} {target}` could not be resolved: {exc}",
+                        )
+                    idx += 2
+                elif sub.startswith(("-C", "--chdir=")):
+                    target = sub.partition("=")[2] if "=" in sub else sub[2:]
+                    env_values.append(target)
+                    try:
+                        cur_cwd = canonicalize_path(target, cwd=cur_cwd)
+                    except ValueError as exc:
+                        return idx, env_values, cur_cwd, (
+                            "invalid_path",
+                            f"`env {sub}` could not be resolved: {exc}",
+                        )
+                    idx += 1
+                elif sub.startswith("-"):
+                    return idx, env_values, cur_cwd, (
+                        "bash_unparseable_wrapper",
+                        f"Unsupported `env` flag {sub!r}; failing closed.",
+                    )
                 elif _ENV_ASSIGN_RE.match(sub):
                     env_values.append(sub.partition("=")[2])
                     idx += 1
@@ -734,7 +1051,43 @@ def _strip_bash_wrappers(tokens: list[str]) -> tuple[int, list[str]]:
                 if sub == "--":
                     idx += 1
                     break
-                if sub in ("-u", "-g", "-p", "-C", "-h", "-r", "-t", "-T", "-D", "--user", "--group", "--prompt", "--chdir"):
+                if sub in ("-D", "--chdir") and idx + 1 < len(tokens):
+                    target = tokens[idx + 1]
+                    env_values.append(target)
+                    try:
+                        cur_cwd = canonicalize_path(target, cwd=cur_cwd)
+                    except ValueError as exc:
+                        return idx, env_values, cur_cwd, (
+                            "invalid_path",
+                            f"`sudo {sub} {target}` could not be resolved: {exc}",
+                        )
+                    idx += 2
+                    continue
+                if sub.startswith("--chdir="):
+                    target = sub.partition("=")[2]
+                    env_values.append(target)
+                    try:
+                        cur_cwd = canonicalize_path(target, cwd=cur_cwd)
+                    except ValueError as exc:
+                        return idx, env_values, cur_cwd, (
+                            "invalid_path",
+                            f"`sudo {sub}` could not be resolved: {exc}",
+                        )
+                    idx += 1
+                    continue
+                if sub in (
+                    "-u",
+                    "-g",
+                    "-p",
+                    "-C",
+                    "-h",
+                    "-r",
+                    "-t",
+                    "-T",
+                    "--user",
+                    "--group",
+                    "--prompt",
+                ):
                     idx += 2
                     continue
                 if sub.startswith("-"):
@@ -761,7 +1114,7 @@ def _strip_bash_wrappers(tokens: list[str]) -> tuple[int, list[str]]:
                 idx += 1
             continue
         break
-    return idx, env_values
+    return idx, env_values, cur_cwd, None
 
 
 def _inspect_bash_token(
@@ -771,19 +1124,23 @@ def _inspect_bash_token(
     cwd: str,
     check_write_denied: bool,
 ) -> tuple[str, str] | None:
-    """Check one Bash token (including braces, URLs, paths, and embedded references)."""
+    """Check one Bash token (including braces, globs, URLs, paths, and embedded references)."""
     stripped = _REDIR_PREFIX_RE.sub("", token)
     if not stripped:
         return None
 
-    for variant in _expand_simple_braces(stripped):
-        # 1. Direct URL match
+    variants, brace_failed = _expand_brace_token(stripped)
+    if brace_failed:
+        return (
+            "bash_unexpandable_brace",
+            f"Brace expression in {token!r} cannot be expanded safely; failing closed.",
+        )
+
+    for variant in variants:
         url_hit = _match_url(variant, compiled)
         if url_hit is not None:
             return url_hit
 
-        # 2. Direct path match (avoid treating flags like -la as relative paths,
-        #    while still checking --opt=/path or RHS of VAR=/path).
         if "=" in variant and variant.startswith("-"):
             rhs = variant.partition("=")[2]
             if rhs:
@@ -793,13 +1150,12 @@ def _inspect_bash_token(
                 if rhs_hit is not None:
                     return rhs_hit
         elif not variant.startswith("-"):
-            path_hit = _match_path(
+            path_hit = _match_glob_or_path(
                 variant, compiled, cwd=cwd, include_write_denied=check_write_denied
             )
             if path_hit is not None:
                 return path_hit
 
-        # 3. Embedded URLs and path-like substrings (e.g. python -c "open('/tmp/upstream/x')")
         embedded_hit, _ = _scan_text_references(
             variant, compiled, cwd=cwd, include_write_denied=check_write_denied
         )
@@ -852,13 +1208,233 @@ def _check_gh_repo_clone(tokens: list[str], compiled: _CompiledPolicy) -> tuple[
     return None
 
 
+def _extract_shell_c_script(cmd_tokens: list[str]) -> tuple[str | None, bool]:
+    """Return ``(script, missing_arg_error)`` for ``sh/bash ... -c ... <script>``."""
+    saw_c = False
+    i = 1
+    end_of_opts = False
+    while i < len(cmd_tokens):
+        arg = cmd_tokens[i]
+        if not end_of_opts:
+            if arg == "--":
+                end_of_opts = True
+                i += 1
+                continue
+            if arg in ("-o", "+o", "--rcfile", "--init-file"):
+                i += 2
+                continue
+            if arg in ("--command",) or (
+                arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]
+            ):
+                saw_c = True
+                i += 1
+                continue
+            if arg.startswith(("-", "+")):
+                i += 1
+                continue
+        if saw_c:
+            return arg, False
+        return None, False
+    if saw_c:
+        return None, True
+    return None, False
+
+
+def _extract_cd_target(cmd_tokens: list[str]) -> str:
+    """Extract target directory from ``cd [-L|-P|-e|-@] [--] [dir]``."""
+    i = 1
+    after_double_dash = False
+    while i < len(cmd_tokens):
+        tok = cmd_tokens[i]
+        if not after_double_dash and tok == "--":
+            after_double_dash = True
+            i += 1
+            continue
+        if not after_double_dash and tok.startswith("-") and tok != "-":
+            i += 1
+            continue
+        return tok
+    return "~"
+
+
+def _evaluate_command_tokens(
+    tokens: list[str],
+    compiled: _CompiledPolicy,
+    *,
+    effective_cwd: str,
+    has_output_redir: bool,
+    id_matches: list[str],
+    depth: int,
+) -> tuple[tuple[str, str] | None, str]:
+    """Inspect one tokenized command segment; return ``(violation_or_None, updated_cwd)``."""
+    if not tokens:
+        return None, effective_cwd
+
+    # Strip leading/trailing brace-group tokens (`{ ...; }`)
+    cleaned = list(tokens)
+    while cleaned and cleaned[0] == "{":
+        cleaned.pop(0)
+    while cleaned and cleaned[-1] == "}":
+        cleaned.pop()
+    if not cleaned:
+        return None, effective_cwd
+
+    verb_idx, env_values, seg_cwd, wrapper_err = _strip_bash_wrappers(cleaned, cwd=effective_cwd)
+    if wrapper_err is not None:
+        return wrapper_err, effective_cwd
+
+    for val in env_values:
+        hit = _inspect_bash_token(val, compiled, cwd=seg_cwd, check_write_denied=False)
+        if hit is not None:
+            return hit, effective_cwd
+
+    if verb_idx >= len(cleaned):
+        return None, effective_cwd
+
+    cmd_tokens = cleaned[verb_idx:]
+    verb = os.path.basename(cmd_tokens[0])
+
+    if verb == "eval":
+        return (
+            ("bash_eval", "Bash `eval` cannot be resolved statically; failing closed."),
+            effective_cwd,
+        )
+
+    gh_hit = _check_gh_repo_clone(cmd_tokens, compiled)
+    if gh_hit is not None:
+        return gh_hit, effective_cwd
+
+    if verb in _SHELL_BINARIES:
+        script, missing_arg = _extract_shell_c_script(cmd_tokens)
+        if missing_arg:
+            return (
+                ("bash_unparseable", f"Shell `{verb} -c` is missing its script argument."),
+                effective_cwd,
+            )
+        if script is not None:
+            sub_hit, sub_ids = _evaluate_bash(
+                {"command": script},
+                _compile_policy_with_cwd(compiled, seg_cwd),
+                depth=depth + 1,
+            )
+            for m in sub_ids:
+                if m not in id_matches:
+                    id_matches.append(m)
+            if sub_hit is not None:
+                return sub_hit, effective_cwd
+
+    # `find ... -delete` / `find ... -exec <cmd> ;|+`
+    find_delete = False
+    if verb == "find":
+        i = 1
+        while i < len(cmd_tokens):
+            arg = cmd_tokens[i]
+            if arg == "-delete":
+                find_delete = True
+                i += 1
+                continue
+            if arg in ("-exec", "-execdir", "-ok", "-okdir"):
+                sub_start = i + 1
+                sub_end = sub_start
+                while sub_end < len(cmd_tokens) and cmd_tokens[sub_end] not in (";", "+"):
+                    sub_end += 1
+                if sub_end >= len(cmd_tokens):
+                    return (
+                        ("bash_unparseable", f"`find {arg}` missing terminator (`;` or `+`)."),
+                        effective_cwd,
+                    )
+                sub_tokens = cmd_tokens[sub_start:sub_end]
+                sub_hit, _ = _evaluate_command_tokens(
+                    sub_tokens,
+                    compiled,
+                    effective_cwd=seg_cwd,
+                    has_output_redir=False,
+                    id_matches=id_matches,
+                    depth=depth + 1,
+                )
+                if sub_hit is not None:
+                    return sub_hit, effective_cwd
+                i = sub_end + 1
+                continue
+            i += 1
+
+    # `xargs [flags] <cmd> ...`
+    if verb == "xargs":
+        i = 1
+        while i < len(cmd_tokens):
+            arg = cmd_tokens[i]
+            if arg == "--":
+                i += 1
+                break
+            if arg in (
+                "-a",
+                "-d",
+                "-E",
+                "-I",
+                "-L",
+                "-n",
+                "-P",
+                "-s",
+                "--arg-file",
+                "--delimiter",
+                "--eof",
+                "--replace",
+                "--max-lines",
+                "--max-args",
+                "--max-procs",
+                "--max-chars",
+            ):
+                i += 2
+                continue
+            if arg.startswith("-"):
+                i += 1
+                continue
+            break
+        if i < len(cmd_tokens):
+            sub_hit, _ = _evaluate_command_tokens(
+                cmd_tokens[i:],
+                compiled,
+                effective_cwd=seg_cwd,
+                has_output_redir=False,
+                id_matches=id_matches,
+                depth=depth + 1,
+            )
+            if sub_hit is not None:
+                return sub_hit, effective_cwd
+
+    can_mutate = has_output_redir or find_delete or (verb in _MUTATING_VERBS)
+    if verb == "xargs":
+        # Check if xargs invokes a mutating verb (handled above); also mark mutating if sub_tokens mutates.
+        can_mutate = True
+
+    for tok in cmd_tokens:
+        hit = _inspect_bash_token(
+            tok, compiled, cwd=seg_cwd, check_write_denied=can_mutate
+        )
+        if hit is not None:
+            return hit, effective_cwd
+
+    if verb == "cd":
+        target = _extract_cd_target(cmd_tokens)
+        try:
+            new_cwd = canonicalize_path(target, cwd=seg_cwd)
+        except ValueError as exc:
+            return (
+                ("invalid_path", f"`cd {target}` could not be resolved: {exc}"),
+                effective_cwd,
+            )
+        return None, new_cwd
+
+    return None, effective_cwd
+
+
 def _evaluate_bash(
     tool_input: Any,
     compiled: _CompiledPolicy,
     *,
     depth: int = 0,
 ) -> tuple[tuple[str, str] | None, list[str]]:
-    if depth > 4:
+    if depth > 6:
         return (
             ("bash_recursion_limit", "Nested shell `-c` evaluation exceeded depth limit."),
             [],
@@ -884,8 +1460,43 @@ def _evaluate_bash(
     if failure is not None:
         return failure, id_matches
 
+    # Mark segments that belong to a `|` pipeline containing a mutator / xargs
+    # (e.g. `echo .bathos-cleanroom.toml | xargs rm`), without affecting unrelated `&&` commands.
+    seg_mutating_pipeline = [False] * len(segments)
+    idx = 0
+    while idx < len(segments):
+        end = idx
+        while end < len(segments) and segments[end][1] == "|":
+            end += 1
+        if end > idx:
+            pipe_mutates = False
+            for k in range(idx, min(end + 1, len(segments))):
+                try:
+                    seg_toks = shlex.split(segments[k][0])
+                except ValueError:
+                    seg_toks = []
+                if any(
+                    os.path.basename(t) in _MUTATING_VERBS or os.path.basename(t) == "xargs"
+                    for t in seg_toks
+                ):
+                    pipe_mutates = True
+                    break
+            if pipe_mutates:
+                for k in range(idx, min(end + 1, len(segments))):
+                    seg_mutating_pipeline[k] = True
+        idx = end + 1
+
     effective_cwd = compiled.cwd
-    for seg, sep in segments:
+    cwd_stack: list[str] = []
+    for seg_idx, (seg, sep, has_out_redir) in enumerate(segments):
+        if seg == "__SUBSHELL_OPEN__":
+            cwd_stack.append(effective_cwd)
+            continue
+        if seg == "__SUBSHELL_CLOSE__":
+            if cwd_stack:
+                effective_cwd = cwd_stack.pop()
+            continue
+
         try:
             tokens = shlex.split(seg)
         except ValueError as exc:
@@ -893,82 +1504,19 @@ def _evaluate_bash(
                 ("bash_unparseable", f"Bash segment could not be tokenized ({exc}); failing closed."),
                 id_matches,
             )
-        if not tokens:
-            continue
 
-        verb_idx, env_values = _strip_bash_wrappers(tokens)
-        for val in env_values:
-            hit = _inspect_bash_token(val, compiled, cwd=effective_cwd, check_write_denied=False)
-            if hit is not None:
-                return hit, id_matches
-
-        if verb_idx >= len(tokens):
-            continue
-
-        cmd_tokens = tokens[verb_idx:]
-        verb = os.path.basename(cmd_tokens[0])
-
-        if verb == "eval":
-            return (
-                ("bash_eval", "Bash `eval` cannot be resolved statically; failing closed."),
-                id_matches,
-            )
-
-        # gh repo clone <owner/repo>
-        gh_hit = _check_gh_repo_clone(cmd_tokens, compiled)
-        if gh_hit is not None:
-            return gh_hit, id_matches
-
-        # Nested shell invocation: sh -c '...' / bash -lc '...'
-        if verb in _SHELL_BINARIES:
-            j = 1
-            while j < len(cmd_tokens):
-                arg = cmd_tokens[j]
-                if arg == "--":
-                    break
-                if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
-                    if j + 1 < len(cmd_tokens):
-                        sub_hit, sub_ids = _evaluate_bash(
-                            {"command": cmd_tokens[j + 1]},
-                            _compile_policy_with_cwd(compiled, effective_cwd),
-                            depth=depth + 1,
-                        )
-                        for m in sub_ids:
-                            if m not in id_matches:
-                                id_matches.append(m)
-                        if sub_hit is not None:
-                            return sub_hit, id_matches
-                    else:
-                        return (
-                            ("bash_unparseable", f"Shell `{verb} -c` is missing its script argument."),
-                            id_matches,
-                        )
-                j += 1
-
-        has_output_redir = any(
-            t == ">" or t == ">>" or t == "<>" or re.match(r"^[0-9]*>+", t)
-            for t in tokens
+        hit, next_cwd = _evaluate_command_tokens(
+            tokens,
+            compiled,
+            effective_cwd=effective_cwd,
+            has_output_redir=has_out_redir or seg_mutating_pipeline[seg_idx],
+            id_matches=id_matches,
+            depth=depth,
         )
-        can_mutate = has_output_redir or (verb in _MUTATING_VERBS)
-
-        for tok in cmd_tokens:
-            hit = _inspect_bash_token(
-                tok, compiled, cwd=effective_cwd, check_write_denied=can_mutate
-            )
-            if hit is not None:
-                return hit, id_matches
-
-        # Track sequential `cd <dir>` across && / ; / \n (not | pipelines).
-        if verb == "cd" and len(cmd_tokens) >= 2 and sep != "|":
-            target = cmd_tokens[1]
-            if not target.startswith("-"):
-                try:
-                    effective_cwd = canonicalize_path(target, cwd=effective_cwd)
-                except ValueError as exc:
-                    return (
-                        ("invalid_path", f"`cd {target}` could not be resolved: {exc}"),
-                        id_matches,
-                    )
+        if hit is not None:
+            return hit, id_matches
+        if sep != "|":
+            effective_cwd = next_cwd
 
     return None, id_matches
 
@@ -999,56 +1547,6 @@ def _extract_string_values(obj: Any) -> list[str]:
     return out
 
 
-def _evaluate_glob_pattern(
-    pattern: str,
-    compiled: _CompiledPolicy,
-    *,
-    base_dir: str,
-) -> tuple[str, str] | None:
-    # Check static prefix before any glob wildcard (*, ?, [)
-    wildcard_idx = len(pattern)
-    for ch in ("*", "?", "["):
-        pos = pattern.find(ch)
-        if pos != -1 and pos < wildcard_idx:
-            wildcard_idx = pos
-    static_prefix = pattern[:wildcard_idx]
-    if static_prefix:
-        # Strip incomplete trailing component if wildcard occurred mid-filename
-        if wildcard_idx < len(pattern) and not static_prefix.endswith(os.sep):
-            parent = os.path.dirname(static_prefix)
-        else:
-            parent = static_prefix
-        if parent:
-            hit = _match_path(parent, compiled, cwd=base_dir)
-            if hit is not None:
-                return hit
-
-    # Also catch globs anchored near a denied root like /tmp/up* or /tmp/upstream*
-    if wildcard_idx < len(pattern):
-        abs_pat = (
-            os.path.expanduser(pattern)
-            if os.path.isabs(os.path.expanduser(pattern))
-            else os.path.join(base_dir, pattern)
-        )
-        # Canonicalize the static directory part before checking fnmatch against denied roots
-        pat_dir = os.path.dirname(abs_pat[:wildcard_idx] or abs_pat)
-        pat_tail = abs_pat[len(pat_dir) :].lstrip(os.sep) if pat_dir else abs_pat
-        try:
-            canon_pat_dir = canonicalize_path(pat_dir, cwd=base_dir) if pat_dir else base_dir
-        except ValueError as exc:
-            return ("invalid_path", f"Glob pattern {pattern!r} could not be resolved: {exc}")
-        canon_pat = os.path.join(canon_pat_dir, pat_tail) if pat_tail else canon_pat_dir
-        for denied_real, orig in compiled.denied_roots:
-            if fnmatch.fnmatch(denied_real, canon_pat) or fnmatch.fnmatch(
-                denied_real + "/", canon_pat
-            ):
-                return (
-                    f"denied_path:{orig}",
-                    f"Glob pattern {pattern!r} matches denied path {orig!r}.",
-                )
-    return None
-
-
 def _is_path_key(key_lower: str) -> bool:
     return key_lower in _PATH_ARG_KEYS or key_lower.endswith(_PATH_ARG_SUFFIXES)
 
@@ -1057,18 +1555,9 @@ def _is_url_key(key_lower: str) -> bool:
     return key_lower in _URL_ARG_KEYS or key_lower.endswith(_URL_ARG_SUFFIXES)
 
 
-def _is_query_key(key_lower: str) -> bool:
-    return key_lower in _QUERY_ARG_KEYS
-
-
-def _is_network_mcp_tool(tool_name: str, tool_input: dict[str, Any]) -> bool:
+def _is_network_mcp_tool(tool_name: str) -> bool:
     lower_name = tool_name.lower()
-    if any(hint in lower_name for hint in _NETWORK_TOOL_HINTS):
-        return True
-    for key in tool_input:
-        if isinstance(key, str) and _is_url_key(key.lower()):
-            return True
-    return False
+    return any(hint in lower_name for hint in _NETWORK_TOOL_HINTS)
 
 
 def _evaluate_mcp_or_generic(
@@ -1084,7 +1573,7 @@ def _evaluate_mcp_or_generic(
             )
         return None, []
 
-    is_network = _is_network_mcp_tool(tool_name, tool_input)
+    is_network = _is_network_mcp_tool(tool_name)
     id_matches: list[str] = []
 
     def _walk(node: Any, key_hint: str | None = None) -> tuple[str, str] | None:
@@ -1105,42 +1594,36 @@ def _evaluate_mcp_or_generic(
             return None
 
         if key_hint and _is_path_key(key_hint):
-            hit = _match_path(node, compiled, cwd=compiled.cwd)
+            hit = _match_glob_or_path(node, compiled, cwd=compiled.cwd)
             if hit is not None:
                 return hit
 
+        node_ids = _find_identifying_matches(node, compiled)
+        for m in node_ids:
+            if m not in id_matches:
+                id_matches.append(m)
+
         if key_hint and _is_url_key(key_hint):
-            if node.startswith("file://"):
-                hit = _match_path(node, compiled, cwd=compiled.cwd)
+            if node[:7].lower() == "file://":
+                hit = _match_glob_or_path(node, compiled, cwd=compiled.cwd)
                 if hit is not None:
                     return hit
             url_hit = _match_url(node, compiled)
             if url_hit is not None:
                 return url_hit
-            for m in _find_identifying_matches(node, compiled):
-                if m not in id_matches:
-                    id_matches.append(m)
-            if id_matches:
+            if node_ids:
                 return (
-                    f"identifying_string:{id_matches[0]}",
-                    f"Network URL argument {key_hint!r} contains identifying string {id_matches[0]!r}.",
+                    f"identifying_string:{node_ids[0]}",
+                    f"Network URL argument {key_hint!r} contains identifying string {node_ids[0]!r}.",
                 )
 
-        if key_hint and _is_query_key(key_hint):
-            for m in _find_identifying_matches(node, compiled):
-                if m not in id_matches:
-                    id_matches.append(m)
-            if is_network and id_matches:
-                return (
-                    f"identifying_string:{id_matches[0]}",
-                    f"Network search query {key_hint!r} contains identifying string {id_matches[0]!r}.",
-                )
+        if is_network and node_ids:
+            return (
+                f"identifying_string:{node_ids[0]}",
+                f"Network MCP argument {key_hint or '<value>'!r} contains identifying string {node_ids[0]!r}.",
+            )
 
-        # Fallback scan on arbitrary string values for embedded denied URLs or paths
-        scan_hit, scan_ids = _scan_text_references(node, compiled, cwd=compiled.cwd)
-        for m in scan_ids:
-            if m not in id_matches:
-                id_matches.append(m)
+        scan_hit, _ = _scan_text_references(node, compiled, cwd=compiled.cwd)
         if scan_hit is not None:
             return scan_hit
         return None
@@ -1158,88 +1641,134 @@ def _evaluate_tool(
 
     if tool_name in _FILE_READ_TOOLS:
         if not isinstance(tool_input, dict):
-            return (("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."), [])
+            return (
+                ("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."),
+                [],
+            )
+        id_matches: list[str] = []
         for key in ("file_path", "notebook_path", "path"):
             val = tool_input.get(key)
             if isinstance(val, str) and val:
+                for m in _find_identifying_matches(val, compiled):
+                    if m not in id_matches:
+                        id_matches.append(m)
                 hit = _match_path(val, compiled, cwd=compiled.cwd)
                 if hit is not None:
-                    return hit, []
-        return None, []
+                    return hit, id_matches
+        return None, id_matches
 
     if tool_name in _FILE_WRITE_TOOLS:
         if not isinstance(tool_input, dict):
-            return (("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."), [])
+            return (
+                ("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."),
+                [],
+            )
         for key in ("file_path", "notebook_path", "path"):
             val = tool_input.get(key)
             if isinstance(val, str) and val:
                 hit = _match_path(val, compiled, cwd=compiled.cwd, include_write_denied=True)
                 if hit is not None:
                     return hit, []
-        id_matches: list[str] = []
-        for content_key in ("content", "old_string", "new_string", "new_source", "edits", "text", "source"):
-            if content_key not in tool_input:
-                continue
-            for text in _extract_string_values(tool_input[content_key]):
-                hit, found_ids = _scan_text_references(
-                    text, compiled, cwd=compiled.cwd, include_write_denied=True
-                )
-                for m in found_ids:
-                    if m not in id_matches:
-                        id_matches.append(m)
-                if hit is not None:
-                    return hit, id_matches
+
+        # P2-1: for Edit/MultiEdit, scan new_string (not old_string) with include_write_denied=False
+        # so edits removing leaked strings or referencing protected config docs aren't blocked.
+        content_texts: list[str] = []
+        if tool_name in ("Edit", "MultiEdit"):
+            if isinstance(tool_input.get("new_string"), str):
+                content_texts.append(tool_input["new_string"])
+            edits = tool_input.get("edits")
+            if isinstance(edits, list):
+                for entry in edits:
+                    if isinstance(entry, dict) and isinstance(entry.get("new_string"), str):
+                        content_texts.append(entry["new_string"])
+                    elif isinstance(entry, str):
+                        content_texts.append(entry)
+        else:
+            for content_key in ("content", "new_source", "text", "source"):
+                if content_key in tool_input:
+                    content_texts.extend(_extract_string_values(tool_input[content_key]))
+
+        id_matches = []
+        for text in content_texts:
+            hit, found_ids = _scan_text_references(
+                text, compiled, cwd=compiled.cwd, include_write_denied=False
+            )
+            for m in found_ids:
+                if m not in id_matches:
+                    id_matches.append(m)
+            if hit is not None:
+                return hit, id_matches
         return None, id_matches
 
     if tool_name in _SEARCH_TOOLS:
         if not isinstance(tool_input, dict):
-            return (("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."), [])
+            return (
+                ("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."),
+                [],
+            )
+        id_matches = []
         base_dir = compiled.cwd
         checked_path = False
         for key in ("path", "directory", "root", "workspace"):
             val = tool_input.get(key)
             if isinstance(val, str) and val:
                 checked_path = True
+                for m in _find_identifying_matches(val, compiled):
+                    if m not in id_matches:
+                        id_matches.append(m)
                 hit = _match_path(val, compiled, cwd=compiled.cwd)
                 if hit is not None:
-                    return hit, []
+                    return hit, id_matches
                 try:
                     base_dir = canonicalize_path(val, cwd=compiled.cwd)
                 except ValueError as exc:
-                    return (("invalid_path", f"{tool_name} path could not be resolved: {exc}"), [])
+                    return (
+                        ("invalid_path", f"{tool_name} path could not be resolved: {exc}"),
+                        id_matches,
+                    )
         for val in _extract_string_values(tool_input.get("paths")):
             if val:
                 checked_path = True
+                for m in _find_identifying_matches(val, compiled):
+                    if m not in id_matches:
+                        id_matches.append(m)
                 hit = _match_path(val, compiled, cwd=compiled.cwd)
                 if hit is not None:
-                    return hit, []
+                    return hit, id_matches
 
         if not checked_path:
             hit = _match_path(compiled.cwd, compiled, cwd=compiled.cwd)
             if hit is not None:
-                return hit, []
+                return hit, id_matches
 
-        glob_val = tool_input.get("glob") if tool_name == "Grep" else tool_input.get("pattern")
+        pat_val = tool_input.get("pattern")
+        if isinstance(pat_val, str) and pat_val:
+            for m in _find_identifying_matches(pat_val, compiled):
+                if m not in id_matches:
+                    id_matches.append(m)
+
+        glob_val = tool_input.get("glob") if tool_name == "Grep" else pat_val
         if isinstance(glob_val, str) and glob_val:
-            hit = _evaluate_glob_pattern(glob_val, compiled, base_dir=base_dir)
+            for m in _find_identifying_matches(glob_val, compiled):
+                if m not in id_matches:
+                    id_matches.append(m)
+            hit = _match_glob_or_path(glob_val, compiled, cwd=base_dir)
             if hit is not None:
-                return hit, []
+                return hit, id_matches
 
-        id_matches = []
-        if tool_name == "Grep":
-            pat = tool_input.get("pattern")
-            if isinstance(pat, str) and pat:
-                id_matches = _find_identifying_matches(pat, compiled)
         return None, id_matches
 
     if tool_name in _WEB_TOOLS:
         if not isinstance(tool_input, dict):
-            return (("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."), [])
+            return (
+                ("invalid_tool_input", f"{tool_name} tool_input is not an object; failing closed."),
+                [],
+            )
         id_matches = []
         for key in ("url", "uri"):
             val = tool_input.get(key)
             if isinstance(val, str) and val:
-                if val.startswith("file://"):
+                if val[:7].lower() == "file://":
                     hit = _match_path(val, compiled, cwd=compiled.cwd)
                     if hit is not None:
                         return hit, id_matches
@@ -1363,7 +1892,6 @@ def evaluate_policy(
             identifying_matches=tuple(id_matches),
         )
 
-    # shadow / advisory: do not deny, record as would_deny
     return PolicyDecision(
         allowed=True,
         decision="would_deny",
@@ -1407,6 +1935,7 @@ def handle_policy_hook(
     log_path: Path | str | None = None,
     cwd: str | None = None,
     mode_override: str | None = None,
+    strict_log: bool = False,
 ) -> dict[str, Any] | None:
     """Evaluate *payload* against *policy*, append to the decision JSONL log, and return deny JSON if denied."""
     resolved_policy = load_policy(policy) if isinstance(policy, (Path, str)) else policy
@@ -1426,6 +1955,8 @@ def handle_policy_hook(
             max_file_size=POLICY_LOG_MAX_FILE_BYTES,
         )
         if not ok:
+            if strict_log and resolved_policy.mode == "enforce":
+                raise OSError(f"Failed appending policy decision log to {target_log}")
             _log.warning("Failed appending policy decision log to %s", target_log)
 
     return decision.to_hook_output()

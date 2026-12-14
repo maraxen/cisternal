@@ -71,16 +71,50 @@ def main(argv: Sequence[str] | None = None) -> int:
     subcommand = argv[0].strip()
     policy_file, log_file, mode_override = _parse_policy_options(argv[1:])
 
+    is_policy_cmd = subcommand in ("policy-check", "policy_check")
+    is_pre_tool_cmd = subcommand in ("pre-tool-use", "pre_tool_use")
+
+    if is_policy_cmd and policy_file is None:
+        sys.stderr.write("cisternal-hook policy-check requires --policy or CISTERNAL_POLICY_FILE\n")
+        sys.stderr.flush()
+        return 2
+
+    def _fail_closed_for_active_policy(reason: str) -> int:
+        effective_mode = mode_override
+        if effective_mode is None and policy_file is not None:
+            try:
+                from cisternal.usage.policy_hook import load_policy
+
+                effective_mode = load_policy(policy_file).mode
+            except Exception:
+                effective_mode = "enforce"
+        if effective_mode in ("off", "shadow"):
+            return 0
+        _emit_deny(reason)
+        return 0
+
     try:
         raw_in = sys.stdin.read()
         if not raw_in.strip():
+            if policy_file is not None and (is_pre_tool_cmd or is_policy_cmd):
+                return _fail_closed_for_active_policy(
+                    "path/URL policy hook received empty stdin; failing closed"
+                )
             return 0
         payload = json.loads(raw_in)
-    except Exception:
-        # Fail open on unreadable/invalid input
+    except Exception as exc:
+        if policy_file is not None and (is_pre_tool_cmd or is_policy_cmd):
+            return _fail_closed_for_active_policy(
+                f"path/URL policy hook received invalid stdin JSON ({type(exc).__name__}); failing closed"
+            )
+        # Fail open on unreadable/invalid input when no policy is active
         return 0
 
     if not isinstance(payload, dict):
+        if policy_file is not None and (is_pre_tool_cmd or is_policy_cmd):
+            return _fail_closed_for_active_policy(
+                "path/URL policy hook payload is not a JSON object; failing closed"
+            )
         return 0
 
     if subcommand in ("pre-tool-use", "pre_tool_use"):
