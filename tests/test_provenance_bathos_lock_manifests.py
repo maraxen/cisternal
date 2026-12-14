@@ -18,6 +18,7 @@ lock still fails. The exempted names are reported (``exempt_lock_manifests``), n
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,13 +26,42 @@ from pathlib import Path
 import pytest
 
 from cisternal.provenance.tree_manifest import (
+    PROVENANCE_IGNORE_PATTERNS_EP_GROUP,
     build_tree_manifest,
-    is_bathos_lock_manifest,
+    is_exempt_untracked_file,
     verify_tree,
 )
 
 UUID = "209401b3-160c-49de-b917-5b1cc41da4d2"
 LOCK = f"scripts/run.bth.{UUID}.bth.lock.toml"
+_LOCK_PATTERN = re.compile(
+    r"^.+\.bth\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.bth\.lock\.toml$"
+)
+
+
+class _FakeEP:
+    def __init__(self, name: str, value: object) -> None:
+        self.name = name
+        self.group = PROVENANCE_IGNORE_PATTERNS_EP_GROUP
+        self._value = value
+
+    def load(self) -> object:
+        return self._value
+
+
+@pytest.fixture(autouse=True)
+def _register_lock_pattern_ep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register the lock-manifest regex via cisternal.provenance_ignore_patterns EP (V1)."""
+    import importlib.metadata as im
+
+    real_eps = im.entry_points
+
+    def _mock_eps(*, group: str | None = None, **kwargs: object):
+        if group == PROVENANCE_IGNORE_PATTERNS_EP_GROUP:
+            return [_FakeEP("bathos-run-lock", _LOCK_PATTERN)]
+        return real_eps(group=group, **kwargs) if group is not None else real_eps(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(im, "entry_points", _mock_eps)
 
 
 def _repo(tmpdir: Path) -> Path:
@@ -81,7 +111,7 @@ def _stamped_copy(tmp_path: Path):
     ],
 )
 def test_the_exact_bathos_lock_shape_is_recognised(name):
-    assert is_bathos_lock_manifest(name) is True
+    assert is_exempt_untracked_file(name, (_LOCK_PATTERN,)) is True
 
 
 @pytest.mark.parametrize(
@@ -107,7 +137,27 @@ def test_the_exact_bathos_lock_shape_is_recognised(name):
     ],
 )
 def test_near_misses_are_not_exempt(name):
-    assert is_bathos_lock_manifest(name) is False
+    assert is_exempt_untracked_file(name, (_LOCK_PATTERN,)) is False
+
+
+def test_unregistered_without_ep_or_extra_is_flagged_as_extra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V1 negative control: without an EP or extra_exclude_patterns, lock files fail as extras."""
+    import importlib.metadata as im
+
+    monkeypatch.setattr(im, "entry_points", lambda **_: [])
+    manifest, copy = _stamped_copy(tmp_path)
+    (copy / LOCK).write_text("a\n")
+    v = verify_tree(copy, manifest)
+    assert v.verified is False
+    assert LOCK in v.extra_untracked_under_declared_dirs
+    assert v.exempt_lock_manifests == ()
+
+    # Explicitly supplying extra_exclude_patterns succeeds without EP
+    v_extra = verify_tree(copy, manifest, extra_exclude_patterns=(_LOCK_PATTERN.pattern,))
+    assert v_extra.verified is True
+    assert v_extra.exempt_lock_manifests == (LOCK,)
 
 
 # ---------------------------------------------------------------- verify_tree

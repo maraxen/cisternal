@@ -30,7 +30,7 @@ DEFAULT_MARKETPLACE_NAME = "cisternal-local"
 DEFAULT_MARKETPLACE_OWNER = "cisternal"
 DEFAULT_MARKETPLACE_DESCRIPTION = (
     "Locally generated plugins for the cisternal tool family "
-    "(praxia, myxcel, bathos, ...)"
+    "(praxia and sibling tools)"
 )
 
 

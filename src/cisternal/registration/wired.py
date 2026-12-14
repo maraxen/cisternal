@@ -35,6 +35,7 @@ from __future__ import annotations
 import inspect
 import logging
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Mapping, cast
 
@@ -418,6 +419,7 @@ def wire(
     cli_contract: CliContract | None = None,
     cli_contracts: Mapping[str, CliContract] | None = None,
     cli_group_help: Mapping[str | tuple[str, ...], str] | None = None,
+    exclude: Collection[str] | None = None,
 ) -> WiredRegistry:
     """Snapshot the named registry and register each tool on *server* (and *app*).
 
@@ -568,6 +570,11 @@ def wire(
     """
     # C6: snapshot at wire-time; post-wire decorations are excluded.
     snapshot_view = snapshot(registry)
+    if exclude:
+        exclude_set = frozenset(exclude)
+        snapshot_view = {
+            k: v for k, v in snapshot_view.items() if k not in exclude_set
+        }
 
     # Validation: check expected names against the snapshot (AC-M2-9 / AC-M2-10).
     if expected is not None:

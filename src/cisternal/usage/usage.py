@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from typing import Any, Literal, Sequence
 
+from cisternal.telemetry_setting import discover_all_registrations
 from cisternal.usage.hooks import classify_mcp_error
 from cisternal.usage.transcript import (
     VerbSpec,
@@ -27,25 +28,8 @@ _log = logging.getLogger(__name__)
 
 SessionStratum = Literal["main_interactive", "subagent_headless"]
 
-# Default verbs table for CLI fallback detection (E4)
+# Default verbs table for CLI fallback detection (E4); consumer CLIs extend via Registration.cli_verbs.
 DEFAULT_VERBS: dict[str, VerbSpec] = {
-    "bth": VerbSpec(
-        binary="bth",
-        subcommands={
-            "sql": "bathos/run_sql",
-            "show": "bathos/get_run",
-            "validate-sidecar": "bathos/validate_sidecar",
-        },
-        exclude=("run",),
-    ),
-    "bathos": VerbSpec(
-        binary="bathos",
-        subcommands={
-            "sql": "bathos/run_sql",
-            "show": "bathos/get_run",
-        },
-        exclude=("run",),
-    ),
     "praxia": VerbSpec(
         binary="praxia",
         subcommands={
@@ -53,6 +37,15 @@ DEFAULT_VERBS: dict[str, VerbSpec] = {
         },
     ),
 }
+
+
+def discover_default_verbs() -> dict[str, VerbSpec]:
+    """Return ``DEFAULT_VERBS`` merged with ``cli_verbs`` from installed consumer EPs."""
+    verbs = dict(DEFAULT_VERBS)
+    for reg in discover_all_registrations().values():
+        for spec in reg.cli_verbs:
+            verbs.setdefault(spec.binary, spec)
+    return verbs
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,8 +190,8 @@ class UsageSummary:
 
 def check_paired_controls(
     usage: UsageSummary,
-    planted_tool: str = "bathos/run_sql",
-    uncalled_tool: str = "bathos/planted_uncalled",
+    planted_tool: str = "example/planted_tool",
+    uncalled_tool: str = "example/planted_uncalled",
     expected_planted: int = 5,
 ) -> bool:
     """Validate paired synthetic controls for C0 usage counter."""
@@ -332,7 +325,7 @@ def compute_usage_summary(
     declared_servers: Sequence[str] = (),
 ) -> UsageSummary:
     """Compute usage telemetry across Claude Code session transcripts."""
-    vtable: VerbTable = verbs or DEFAULT_VERBS
+    vtable: VerbTable = verbs if verbs is not None else discover_default_verbs()
 
     # 1. Discover transcript files
     file_items: list[tuple[str, Path]] = []

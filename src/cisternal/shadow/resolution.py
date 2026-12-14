@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,10 +33,28 @@ from typing import Any
 LOG_DIR_ENV_VARS: tuple[str, ...] = (
     "CISTERNAL_TELEMETRY_LOG_DIR",
     "CISTERNAL_LOG_DIR",
-    "BTH_LOG_DIR",
-    "CTXP_LOG_DIR",
 )
 MODE_STATE_ENV_VAR = "CISTERNAL_MODE_STATE_DIR"
+
+
+def resolve_log_dir_env_vars(
+    consumer: str | None = None,
+    extra_env_vars: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Return ordered log-dir env vars, scoping legacy consumer vars to *consumer*."""
+    ordered: list[str] = list(LOG_DIR_ENV_VARS)
+    if consumer is not None:
+        from cisternal.telemetry_setting import discover_registration
+
+        reg = discover_registration(consumer)
+        if reg is not None:
+            for name in reg.legacy_log_dir_env_vars:
+                if name and name not in ordered:
+                    ordered.append(name)
+    for name in extra_env_vars:
+        if name and name not in ordered:
+            ordered.append(name)
+    return tuple(ordered)
 
 
 class ResolutionError(RuntimeError):
@@ -227,25 +245,15 @@ def resolve_log_dir(
     *,
     repo_root: Path | None = None,
     user_config_file: Path | None = None,
+    consumer: str | None = None,
+    extra_env_vars: Sequence[str] = (),
 ) -> ResolvedPath:
     """Resolve directory for telemetry JSONL records via 5-layer hierarchy.
 
-    Layer 2 walks ``LOG_DIR_ENV_VARS`` in order; the first variable that is SET
-    decides. If it is empty, whitespace, or "none", log_dir is disabled and
-    resolution stops with LogDirOffError (no fall-through to later variables or
-    to Layers 3/4).
-
-    Args:
-        cli_arg: Layer 1 CLI argument or API parameter.
-        repo_root: Repository root for Layer 3 pyproject.toml inspection.
-        user_config_file: Optional override for Layer 4 config.toml.
-
-    Returns:
-        ResolvedPath with resolved path, layer index (1-4), and provenance string.
-
-    Raises:
-        LogDirOffError: Env var disabled log_dir, or Layer 5 (off), both exit 3.
-        ResolutionError: On malformed config (exit 3).
+    Layer 2 walks ``resolve_log_dir_env_vars(consumer=consumer, extra_env_vars=extra_env_vars)``
+    in order; the first variable that is SET decides. If it is empty, whitespace, or
+    "none", log_dir is disabled and resolution stops with LogDirOffError (no fall-through
+    to later variables or to Layers 3/4).
     """
     checked_layers: list[str] = []
 
@@ -260,7 +268,8 @@ def resolve_log_dir(
     checked_layers.append("Layer 1 (CLI argument: none)")
 
     # Layer 2: Environment variables (shared precedence, first SET decides)
-    hit = env_setting(LOG_DIR_ENV_VARS)
+    env_vars = resolve_log_dir_env_vars(consumer=consumer, extra_env_vars=extra_env_vars)
+    hit = env_setting(env_vars)
     if hit is not None:
         name, raw = hit
         if not is_disabled_value(raw):
@@ -275,7 +284,7 @@ def resolve_log_dir(
             f"unset {name} to use configuration layers. Layer 5 (off).",
             exit_code=3,
         )
-    checked_layers.append(f"Layer 2 (env {'/'.join(LOG_DIR_ENV_VARS)}: unset)")
+    checked_layers.append(f"Layer 2 (env {'/'.join(env_vars)}: unset)")
 
     # Layer 3: pyproject.toml
     root = repo_root or find_repo_root()

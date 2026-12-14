@@ -23,14 +23,37 @@ import json
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, Mapping, cast
 
-PROVENANCE_FILENAME = ".myxcel_provenance.json"
+from ._wire_compat import (
+    LEGACY_ENV_KEYS,
+    LEGACY_PROVENANCE_FILENAME,
+    build_legacy_env,
+    extract_legacy_env_raw,
+    read_legacy_tool_version,
+)
+
+PROVENANCE_FILENAME = ".cisternal_provenance.json"
+PROVENANCE_FILENAMES: tuple[str, ...] = (PROVENANCE_FILENAME, LEGACY_PROVENANCE_FILENAME)
 
 # v2 = sidecar may embed a tree manifest
 MAX_KNOWN_SCHEMA_VERSION = 2
 
 _VALID_PROVENANCE_STATUSES = frozenset({"git", "nogit", "unavailable"})
+
+CANONICAL_ENV_KEYS: dict[str, str] = {
+    "schema_version": "CISTERNAL_PROVENANCE_SCHEMA",
+    "provenance_status": "CISTERNAL_PROVENANCE_STATUS",
+    "git_sha": "CISTERNAL_GIT_SHA",
+    "git_branch": "CISTERNAL_GIT_BRANCH",
+    "git_dirty": "CISTERNAL_GIT_DIRTY",
+    "dirty_content_id": "CISTERNAL_GIT_DIRTY_CONTENT_ID",
+    "capture_stage": "CISTERNAL_PROVENANCE_STAGE",
+    "sync_state": "CISTERNAL_PROVENANCE_SYNC_STATE",
+    "computed_at": "CISTERNAL_PROVENANCE_COMPUTED_AT",
+    "provenance_root": "CISTERNAL_PROVENANCE_ROOT",
+    "provenance_file": "CISTERNAL_PROVENANCE_FILE",
+}
 
 
 @dataclass
@@ -47,14 +70,10 @@ class ProvenanceRecord:
     sync_state: Literal["verified", "drifted", "unverified"]
     computed_at: str  # RFC 3339 UTC
     provenance_root: str  # absolute remote root
-    remote: str  # myxcel profile name
+    remote: str  # remote / host profile name
     project: str
     worktree: str | None = None
-    # Left to the caller to populate (e.g. `importlib.metadata.version("myxcel")`
-    # in myxcel's writer path) rather than defaulted here -- this module is
-    # shared by bathos/naurmalade too, neither of which can assume "myxcel"
-    # is installed to compute a package-specific default.
-    myxcel_version: str = ""
+    tool_version: str = ""
     # JSON form of cisternal.provenance.tree_manifest.TreeManifest; embedded in the sidecar only, never in env.
     tree_manifest: dict | None = None
 
@@ -80,94 +99,137 @@ def _format_env_value(val: object) -> str:
     return str(val)
 
 
-def to_env(record: ProvenanceRecord) -> dict[str, str]:
-    """Flatten record to MYXCEL_* environment variables.
+def to_env(record: ProvenanceRecord, *, include_legacy: bool = True) -> dict[str, str]:
+    """Flatten record to ``CISTERNAL_*`` (and optional v0.1.x compat) environment variables."""
+    root_stripped = record.provenance_root.rstrip("/")
+    canonical_file = f"{root_stripped}/{PROVENANCE_FILENAME}"
+    schema_str = str(record.schema_version)
+    git_sha_str = _format_env_value(record.git_sha)
+    git_branch_str = _format_env_value(record.git_branch)
+    git_dirty_str = _format_env_value(record.git_dirty)
+    dirty_id_str = _format_env_value(record.dirty_content_id)
 
-    Empty string denotes JSON null; booleans become "1" or "0". Variable
-    names are kept exactly as myxcel originally defined them (not renamed to
-    a generic prefix) since bathos's channel reader and every job env this
-    ends up in already depend on this exact vocabulary.
-    """
+    env: dict[str, str] = {
+        CANONICAL_ENV_KEYS["schema_version"]: schema_str,
+        CANONICAL_ENV_KEYS["provenance_status"]: record.provenance_status,
+        CANONICAL_ENV_KEYS["git_sha"]: git_sha_str,
+        CANONICAL_ENV_KEYS["git_branch"]: git_branch_str,
+        CANONICAL_ENV_KEYS["git_dirty"]: git_dirty_str,
+        CANONICAL_ENV_KEYS["dirty_content_id"]: dirty_id_str,
+        CANONICAL_ENV_KEYS["capture_stage"]: record.capture_stage,
+        CANONICAL_ENV_KEYS["sync_state"]: record.sync_state,
+        CANONICAL_ENV_KEYS["computed_at"]: record.computed_at,
+        CANONICAL_ENV_KEYS["provenance_root"]: record.provenance_root,
+        CANONICAL_ENV_KEYS["provenance_file"]: canonical_file,
+    }
+    if include_legacy:
+        env.update(
+            build_legacy_env(
+                schema_version=schema_str,
+                provenance_status=record.provenance_status,
+                git_sha=git_sha_str,
+                git_branch=git_branch_str,
+                git_dirty=git_dirty_str,
+                dirty_content_id=dirty_id_str,
+                capture_stage=record.capture_stage,
+                sync_state=record.sync_state,
+                computed_at=record.computed_at,
+                provenance_root=record.provenance_root,
+                provenance_file=f"{root_stripped}/{LEGACY_PROVENANCE_FILENAME}",
+            )
+        )
+    return env
+
+
+def _extract_canonical_env_raw(src: Mapping[str, str]) -> dict[str, str] | None:
+    schema_key = CANONICAL_ENV_KEYS["schema_version"]
+    if schema_key not in src:
+        return None
     return {
-        "MYXCEL_PROVENANCE_SCHEMA": str(record.schema_version),
-        "MYXCEL_PROVENANCE_STATUS": record.provenance_status,
-        "MYXCEL_GIT_SHA": _format_env_value(record.git_sha),
-        "MYXCEL_GIT_BRANCH": _format_env_value(record.git_branch),
-        "MYXCEL_GIT_DIRTY": _format_env_value(record.git_dirty),
-        "MYXCEL_GIT_DIRTY_CONTENT_ID": _format_env_value(record.dirty_content_id),
-        "MYXCEL_PROVENANCE_STAGE": record.capture_stage,
-        "MYXCEL_PROVENANCE_SYNC_STATE": record.sync_state,
-        "MYXCEL_PROVENANCE_COMPUTED_AT": record.computed_at,
-        "MYXCEL_PROVENANCE_ROOT": record.provenance_root,
-        # Debugging aid only, not consumed by capture_git_state's precedence logic --
-        # a remote (posix) path, so joined with "/" rather than os.path.join.
-        "MYXCEL_PROVENANCE_FILE": f"{record.provenance_root.rstrip('/')}/{PROVENANCE_FILENAME}",
+        "schema_version": src.get(schema_key, ""),
+        "provenance_status": src.get(CANONICAL_ENV_KEYS["provenance_status"], ""),
+        "git_sha": src.get(CANONICAL_ENV_KEYS["git_sha"], ""),
+        "git_branch": src.get(CANONICAL_ENV_KEYS["git_branch"], ""),
+        "git_dirty": src.get(CANONICAL_ENV_KEYS["git_dirty"], ""),
+        "dirty_content_id": src.get(CANONICAL_ENV_KEYS["dirty_content_id"], ""),
+        "capture_stage": src.get(CANONICAL_ENV_KEYS["capture_stage"], "push"),
+        "sync_state": src.get(CANONICAL_ENV_KEYS["sync_state"], "unverified"),
+        "computed_at": src.get(CANONICAL_ENV_KEYS["computed_at"], ""),
+        "provenance_root": src.get(CANONICAL_ENV_KEYS["provenance_root"], ""),
     }
 
 
-def from_env(env: dict[str, str] | None = None) -> ProvenanceRecord | None:
-    """Reconstruct a record from MYXCEL_* environment variables.
+def _raw_env_with_precedence(src: Mapping[str, str]) -> dict[str, str] | None:
+    canonical_schema = CANONICAL_ENV_KEYS["schema_version"] in src
+    legacy_schema = LEGACY_ENV_KEYS["schema_version"] in src
+    if canonical_schema:
+        raw = _extract_canonical_env_raw(src)
+        assert raw is not None
+        # If both canonical and legacy status/dirty overrides appear in a partial edit,
+        # prefer canonical fields when explicitly present, falling back cleanly if empty.
+        return raw
+    if legacy_schema:
+        return extract_legacy_env_raw(src)
+    return None
 
-    Returns None if the schema-active sentinel (`MYXCEL_PROVENANCE_SCHEMA`) is
-    absent, or if the record fails the same validity checks `read_state_record`
-    applies (unrecognised `provenance_status`, non-integer `schema_version`).
-    This is the channel-reading half that `bathos.channels._env_channel` used
-    to hand-implement independently of myxcel's writer -- centralizing it here
-    is what actually closes the schema-drift risk, not just moving the
-    dataclass.
-    """
+
+def from_env(env: Mapping[str, str] | None = None) -> ProvenanceRecord | None:
+    """Reconstruct a record from ``CISTERNAL_PROVENANCE_*`` (or v0.1.x legacy) env vars."""
     src = env if env is not None else os.environ
-    if "MYXCEL_PROVENANCE_SCHEMA" not in src:
+    raw = _raw_env_with_precedence(src)
+    if raw is None:
         return None
 
     try:
-        schema_version = int(src["MYXCEL_PROVENANCE_SCHEMA"])
+        schema_version = int(raw["schema_version"])
     except (KeyError, ValueError):
         return None
 
-    status = src.get("MYXCEL_PROVENANCE_STATUS", "")
+    status = raw.get("provenance_status", "")
     if status not in _VALID_PROVENANCE_STATUSES:
         return None
 
-    capture_stage = src.get("MYXCEL_PROVENANCE_STAGE", "push")
+    capture_stage = raw.get("capture_stage", "push")
     if capture_stage not in ("push", "submit"):
         return None
 
-    sync_state = src.get("MYXCEL_PROVENANCE_SYNC_STATE", "unverified")
+    sync_state = raw.get("sync_state", "unverified")
     if sync_state not in ("verified", "drifted", "unverified"):
         return None
 
-    def _opt(name: str) -> str | None:
-        v = src.get(name, "")
+    def _opt(key: str) -> str | None:
+        v = raw.get(key, "")
         return v or None
 
-    dirty_raw = src.get("MYXCEL_GIT_DIRTY", "")
+    dirty_raw = raw.get("git_dirty", "")
     git_dirty: bool | None = {"1": True, "0": False, "": None}.get(dirty_raw)
 
     return ProvenanceRecord(
         schema_version=schema_version,
-        # Runtime-validated against _VALID_PROVENANCE_STATUSES / the literal
-        # tuples above -- cast rather than restructuring as if/elif chains,
-        # since the validation already happened and a checker can't narrow
-        # a `str` via frozenset/tuple membership on its own.
         provenance_status=cast(Literal["git", "nogit", "unavailable"], status),
-        git_sha=_opt("MYXCEL_GIT_SHA"),
-        git_branch=_opt("MYXCEL_GIT_BRANCH"),
+        git_sha=_opt("git_sha"),
+        git_branch=_opt("git_branch"),
         git_dirty=git_dirty,
-        dirty_content_id=_opt("MYXCEL_GIT_DIRTY_CONTENT_ID"),
+        dirty_content_id=_opt("dirty_content_id"),
         capture_stage=cast(Literal["push", "submit"], capture_stage),
         sync_state=cast(Literal["verified", "drifted", "unverified"], sync_state),
-        computed_at=src.get("MYXCEL_PROVENANCE_COMPUTED_AT", ""),
-        provenance_root=src.get("MYXCEL_PROVENANCE_ROOT", ""),
+        computed_at=raw.get("computed_at", ""),
+        provenance_root=raw.get("provenance_root", ""),
         remote="",
         project="",
         worktree=None,
     )
 
 
-def state_record_path(remote: str, project: str, worktree: str | None = None) -> Path:
-    """Return the path to the local state record for this (remote, project[, worktree])."""
-    base_dir = Path.home() / ".local" / "share" / "myxcel" / "provenance" / remote / project
+def state_record_path(
+    remote: str,
+    project: str,
+    worktree: str | None = None,
+    *,
+    namespace: str = "cisternal",
+) -> Path:
+    """Return the path to the local state record for this ``(remote, project[, worktree])``."""
+    base_dir = Path.home() / ".local" / "share" / namespace / "provenance" / remote / project
     if worktree is not None:
         return base_dir / f"wt-{worktree}.json"
     return base_dir / "state.json"
@@ -235,7 +297,7 @@ def read_state_record(path: Path) -> ProvenanceRecord | None:
             remote=data.get("remote", ""),
             project=data.get("project", ""),
             worktree=data.get("worktree"),
-            myxcel_version=data.get("myxcel_version", ""),
+            tool_version=read_legacy_tool_version(data),
             tree_manifest=tree_manifest,
         )
     except (OSError, json.JSONDecodeError, ValueError, KeyError):
@@ -245,13 +307,14 @@ def read_state_record(path: Path) -> ProvenanceRecord | None:
 def read_sidecar(path: Path) -> ProvenanceRecord | None:
     """Read a raw, unverified provenance record from a sidecar file or directory.
 
-    If `path` is a directory, reads `path / PROVENANCE_FILENAME`. Otherwise,
-    reads `path` directly. Returns None on missing file or parse failure.
-
-    The returned record is raw and unverified -- its git_sha is a claim, never
-    authoritative (use channels.capture_git_state for an authoritative identity).
+    If ``path`` is a directory, prefers ``PROVENANCE_FILENAME`` and falls back to
+    legacy ``v0.1.x`` sidecar filenames if absent.
     """
     path = Path(path)
     if path.is_dir():
-        path = path / PROVENANCE_FILENAME
+        for candidate in PROVENANCE_FILENAMES:
+            cand_path = path / candidate
+            if cand_path.exists():
+                return read_state_record(cand_path)
+        return None
     return read_state_record(path)

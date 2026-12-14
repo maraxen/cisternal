@@ -670,3 +670,85 @@ def test_set_setting_rejects_an_unknown_behaviour(env: Env) -> None:
     with pytest.raises(TelemetrySettingError):
         _set(env, "everything", True)
     assert not env.machine.exists()
+
+
+# ---------------------------------------------------------------------------
+# S1 extensions: stdlib VerbSpec, optional Registration fields & discover_all
+# ---------------------------------------------------------------------------
+
+
+def test_verb_spec_identity_shared_between_telemetry_setting_and_usage() -> None:
+    from cisternal.telemetry_setting import VerbSpec as TSVerbSpec
+    from cisternal.usage.transcript import VerbSpec as TranscriptVerbSpec
+    from cisternal.usage.usage import VerbSpec as UsageVerbSpec
+
+    assert TSVerbSpec is TranscriptVerbSpec
+    assert TSVerbSpec is UsageVerbSpec
+
+
+def test_registration_optional_s1_fields_and_validation() -> None:
+    from cisternal.telemetry_setting import VerbSpec
+
+    # 4-key minimal mapping keeps existing defaults
+    minimal = Registration.from_mapping(REG)
+    assert minimal.legacy_log_dir_env_vars == ()
+    assert minimal.error_envelope_kind == "ok_false"
+    assert minimal.surface == "v3_middleware"
+    assert minimal.cli_verbs == ()
+
+    rich = Registration.from_mapping(
+        {
+            **REG,
+            "legacy_log_dir_env_vars": ["DEMO_LOG_DIR"],
+            "error_envelope_kind": "error_and_message",
+            "surface": "v2_decorator",
+            "cli_verbs": [
+                {
+                    "binary": "demo",
+                    "subcommands": {"run": "demo/run"},
+                    "exclude": ["dry-run"],
+                },
+                VerbSpec(binary="demo2", subcommands={"ls": "demo2/ls"}),
+            ],
+        }
+    )
+    assert rich.legacy_log_dir_env_vars == ("DEMO_LOG_DIR",)
+    assert rich.error_envelope_kind == "error_and_message"
+    assert rich.surface == "v2_decorator"
+    assert len(rich.cli_verbs) == 2
+    assert rich.cli_verbs[0].binary == "demo"
+    assert rich.cli_verbs[0].exclude == ("dry-run",)
+
+    with pytest.raises(TelemetrySettingError, match="error_envelope_kind"):
+        Registration.from_mapping({**REG, "error_envelope_kind": "invalid_kind"})
+    with pytest.raises(TelemetrySettingError, match="surface"):
+        Registration.from_mapping({**REG, "surface": "invalid_surface"})
+    with pytest.raises(TelemetrySettingError, match="legacy_log_dir_env_vars"):
+        Registration.from_mapping({**REG, "legacy_log_dir_env_vars": "NOT_A_SEQ"})
+
+
+def test_discover_all_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.metadata as im
+    from cisternal.telemetry_setting import discover_all_registrations
+
+    class _FakeEP:
+        def __init__(self, name: str, val: object) -> None:
+            self.name = name
+            self._val = val
+
+        def load(self) -> object:
+            return self._val
+
+    monkeypatch.setattr(
+        im,
+        "entry_points",
+        lambda *, group=None: [
+            _FakeEP("alpha", REG),
+            _FakeEP("bad", "not-a-mapping"),
+        ]
+        if group == ts.CONSUMERS_ENTRY_POINT_GROUP
+        else [],
+    )
+    all_regs = discover_all_registrations()
+    assert list(all_regs) == ["alpha"]
+    assert all_regs["alpha"].plugin == "maraxiom"

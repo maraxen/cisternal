@@ -62,6 +62,7 @@ if TYPE_CHECKING:
         WilsonInterval,
         check_paired_controls,
         compute_usage_summary,
+        discover_default_verbs,
         wilson_confidence_interval,
     )
 
@@ -111,6 +112,7 @@ _SUBMODULE_MAP: dict[str, str] = {
     "WilsonInterval": ".usage",
     "check_paired_controls": ".usage",
     "compute_usage_summary": ".usage",
+    "discover_default_verbs": ".usage",
     "wilson_confidence_interval": ".usage",
 }
 
@@ -148,6 +150,7 @@ __all__ = [
     "check_paired_controls",
     "compute_prune_recommendations",
     "compute_usage_summary",
+    "discover_default_verbs",
     "discover_transcript_files",
     "evaluate_policy",
     "handle_policy_hook",

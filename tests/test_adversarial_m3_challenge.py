@@ -198,15 +198,16 @@ class TestAdversarialC0AggregatorAndControls:
 
         # Baseline: Valid paired controls (planted=5, uncalled=0, tools >= 2)
         valid = make_usage(5, 0, ["bathos/run_sql", "praxia/status"])
-        assert check_paired_controls(valid) is True
+        kw = dict(planted_tool="bathos/run_sql", uncalled_tool="bathos/planted_uncalled")
+        assert check_paired_controls(valid, **kw) is True
 
         # Perturbation 1: planted != 5 (e.g. 4 or 6)
         assert (
-            check_paired_controls(make_usage(4, 0, ["bathos/run_sql", "praxia/status"]))
+            check_paired_controls(make_usage(4, 0, ["bathos/run_sql", "praxia/status"]), **kw)
             is False
         )
         assert (
-            check_paired_controls(make_usage(6, 0, ["bathos/run_sql", "praxia/status"]))
+            check_paired_controls(make_usage(6, 0, ["bathos/run_sql", "praxia/status"]), **kw)
             is False
         )
 
@@ -215,13 +216,14 @@ class TestAdversarialC0AggregatorAndControls:
             check_paired_controls(
                 make_usage(
                     5, 1, ["bathos/run_sql", "bathos/planted_uncalled", "praxia/status"]
-                )
+                ),
+                **kw,
             )
             is False
         )
 
         # Perturbation 3: distinct tools < 2 (only bathos/run_sql)
-        assert check_paired_controls(make_usage(5, 0, ["bathos/run_sql"])) is False
+        assert check_paired_controls(make_usage(5, 0, ["bathos/run_sql"]), **kw) is False
 
     def test_e4_sliding_window_fallbacks_adversarial(self, tmp_path: Path) -> None:
         """Test E4 sliding window lookahead: step +1, +2, +3 caught; step +4 ignored; no double count."""
@@ -315,6 +317,16 @@ class TestAdversarialC0AggregatorAndControls:
             s_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             return s_file
 
+        from cisternal.telemetry_setting import VerbSpec
+
+        verbs = {
+            "bth": VerbSpec(
+                binary="bth",
+                subcommands={"sql": "bathos/run_sql"},
+                exclude=("run",),
+            )
+        }
+
         # Scenario A: Fallback at step +1 (immediate)
         s_a = write_session(
             "sa.jsonl",
@@ -323,7 +335,7 @@ class TestAdversarialC0AggregatorAndControls:
                 {"type": "bash", "cmd": "bth sql 'SELECT 1'"},
             ],
         )
-        usage_a = compute_usage_summary(session_files=[s_a])
+        usage_a = compute_usage_summary(session_files=[s_a], verbs=verbs)
         e4_err_a = usage_a.e4_transitions["error_to_cli"]
         assert e4_err_a.trials == 1 and e4_err_a.successes == 1, (
             f"Step +1 failed: {e4_err_a}"
@@ -338,7 +350,7 @@ class TestAdversarialC0AggregatorAndControls:
                 {"type": "bash", "cmd": "bth sql 'SELECT 1'"},
             ],
         )
-        usage_b = compute_usage_summary(session_files=[s_b])
+        usage_b = compute_usage_summary(session_files=[s_b], verbs=verbs)
         e4_err_b = usage_b.e4_transitions["error_to_cli"]
         assert e4_err_b.trials == 1 and e4_err_b.successes == 1, (
             f"Step +2 failed: {e4_err_b}"
@@ -354,7 +366,7 @@ class TestAdversarialC0AggregatorAndControls:
                 {"type": "bash", "cmd": "bth sql 'SELECT 1'"},
             ],
         )
-        usage_c = compute_usage_summary(session_files=[s_c])
+        usage_c = compute_usage_summary(session_files=[s_c], verbs=verbs)
         e4_err_c = usage_c.e4_transitions["error_to_cli"]
         assert e4_err_c.trials == 1 and e4_err_c.successes == 1, (
             f"Step +3 failed: {e4_err_c}"
@@ -371,7 +383,7 @@ class TestAdversarialC0AggregatorAndControls:
                 {"type": "bash", "cmd": "bth sql 'SELECT 1'"},
             ],
         )
-        usage_d = compute_usage_summary(session_files=[s_d])
+        usage_d = compute_usage_summary(session_files=[s_d], verbs=verbs)
         e4_err_d = usage_d.e4_transitions["error_to_cli"]
         assert e4_err_d.trials == 1 and e4_err_d.successes == 0, (
             f"Step +4 was incorrectly caught: {e4_err_d}"
@@ -386,7 +398,7 @@ class TestAdversarialC0AggregatorAndControls:
                 {"type": "bash", "cmd": "bth sql 'SELECT 2'"},
             ],
         )
-        usage_e = compute_usage_summary(session_files=[s_e])
+        usage_e = compute_usage_summary(session_files=[s_e], verbs=verbs)
         e4_err_e = usage_e.e4_transitions["error_to_cli"]
         assert e4_err_e.trials == 1 and e4_err_e.successes == 1, (
             f"Double-counted fallback: {e4_err_e}"
@@ -400,7 +412,7 @@ class TestAdversarialC0AggregatorAndControls:
                 {"type": "bash", "cmd": "bth run exp1"},
             ],
         )
-        usage_f = compute_usage_summary(session_files=[s_f])
+        usage_f = compute_usage_summary(session_files=[s_f], verbs=verbs)
         e4_err_f = usage_f.e4_transitions["error_to_cli"]
         assert e4_err_f.trials == 1 and e4_err_f.successes == 0, (
             f"Excluded verb 'run' treated as fallback: {e4_err_f}"
@@ -414,7 +426,7 @@ class TestAdversarialC0AggregatorAndControls:
                 {"type": "bash", "cmd": "bth sql 'SELECT 1'"},
             ],
         )
-        usage_g = compute_usage_summary(session_files=[s_g])
+        usage_g = compute_usage_summary(session_files=[s_g], verbs=verbs)
         e4_succ_g = usage_g.e4_transitions["success_to_cli"]
         assert e4_succ_g.trials == 1 and e4_succ_g.successes == 1
         assert usage_g.e4_transitions["error_to_cli"].trials == 0

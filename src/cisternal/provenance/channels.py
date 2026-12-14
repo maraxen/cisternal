@@ -63,7 +63,19 @@ from pathlib import Path
 
 from cisternal.telemetry.git_state import capture_git_state as _capture_live_git_state
 
-from .record import PROVENANCE_FILENAME, _VALID_PROVENANCE_STATUSES, MAX_KNOWN_SCHEMA_VERSION, read_sidecar
+from .record import (
+    CANONICAL_ENV_KEYS,
+    MAX_KNOWN_SCHEMA_VERSION,
+    PROVENANCE_FILENAME,
+    _VALID_PROVENANCE_STATUSES,
+    read_sidecar,
+)
+from ._wire_compat import (
+    LEGACY_ENV_CHANNEL_SOURCE,
+    LEGACY_ENV_KEYS,
+    LEGACY_PROVENANCE_FILENAME,
+    LEGACY_SIDECAR_CHANNEL_SOURCE,
+)
 from .tree_manifest import TreeManifest, TreeVerification, verify_tree
 
 
@@ -131,27 +143,24 @@ def _withheld(prov_source: str, code_verified: bool | None, verification: TreeVe
     Sets hash/branch to "unknown", dirty=True, dirty_content_id=None.
     Automatically determines provenance_source based on prov_source parameter.
     """
+    is_sidecar = prov_source in ("cisternal-sidecar", LEGACY_SIDECAR_CHANNEL_SOURCE)
     return GitState(
         hash="unknown",
         branch="unknown",
         dirty=True,
         dirty_content_id=None,
-        provenance_source="unverified-sidecar" if prov_source == "myxcel-sidecar" else "unverified-env",
+        provenance_source="unverified-sidecar" if is_sidecar else "unverified-env",
         code_verified=code_verified,
         verification=verification,
     )
 
 
-def _env_channel(cwd: str | Path) -> dict | None:
-    """Read provenance from MYXCEL_PROVENANCE_SCHEMA env vars.
-
-    Returns None if the schema var is absent. Empty string always means
-    null/None. Ignored if cwd is not inside MYXCEL_PROVENANCE_ROOT (D5 guard).
-    """
-    if "MYXCEL_PROVENANCE_SCHEMA" not in os.environ:
+def _read_env_map(cwd: str | Path, keys: dict[str, str]) -> dict | None:
+    schema_key = keys["schema_version"]
+    if schema_key not in os.environ:
         return None
 
-    root_str = os.environ.get("MYXCEL_PROVENANCE_ROOT", "")
+    root_str = os.environ.get(keys["provenance_root"], "")
     if not root_str:
         return None
     try:
@@ -162,11 +171,11 @@ def _env_channel(cwd: str | Path) -> dict | None:
     except (ValueError, OSError):
         return None
 
-    status = os.environ.get("MYXCEL_PROVENANCE_STATUS", "")
+    status = os.environ.get(keys["provenance_status"], "")
     if status not in _VALID_PROVENANCE_STATUSES:
         return None
 
-    schema_version_str = os.environ.get("MYXCEL_PROVENANCE_SCHEMA", "")
+    schema_version_str = os.environ.get(schema_key, "")
     try:
         schema_version = int(schema_version_str) if schema_version_str else 0
     except ValueError:
@@ -174,13 +183,29 @@ def _env_channel(cwd: str | Path) -> dict | None:
 
     return {
         "provenance_status": status,
-        "git_sha": os.environ.get("MYXCEL_GIT_SHA", "") or None,
-        "git_branch": os.environ.get("MYXCEL_GIT_BRANCH", "") or None,
-        "git_dirty": os.environ.get("MYXCEL_GIT_DIRTY", ""),
-        "dirty_content_id": os.environ.get("MYXCEL_GIT_DIRTY_CONTENT_ID", "") or None,
+        "git_sha": os.environ.get(keys["git_sha"], "") or None,
+        "git_branch": os.environ.get(keys["git_branch"], "") or None,
+        "git_dirty": os.environ.get(keys["git_dirty"], ""),
+        "dirty_content_id": os.environ.get(keys["dirty_content_id"], "") or None,
         "root": root_str or None,
         "schema_version": schema_version,
     }
+
+
+def _env_channel_with_source(cwd: str | Path) -> tuple[dict | None, str]:
+    """Read provenance from ``CISTERNAL_PROVENANCE_*`` env vars or v0.1.x legacy aliases."""
+    canonical = _read_env_map(cwd, CANONICAL_ENV_KEYS)
+    if canonical is not None:
+        return canonical, "cisternal-env"
+    legacy = _read_env_map(cwd, LEGACY_ENV_KEYS)
+    if legacy is not None:
+        return legacy, LEGACY_ENV_CHANNEL_SOURCE
+    return None, "cisternal-env"
+
+
+def _env_channel(cwd: str | Path) -> dict | None:
+    """Read provenance from canonical (or v0.1.x legacy) provenance env vars."""
+    return _env_channel_with_source(cwd)[0]
 
 
 @dataclass(frozen=True)
@@ -231,30 +256,29 @@ def _dangling_gitlink(git_path: Path) -> _BrokenGitlink | None:
         return None
 
 
-def _ascend_for_sidecar(cwd: str | Path) -> tuple[dict | None, _BrokenGitlink | None]:
-    """Ascend from cwd up to 8 levels looking for .myxcel_provenance.json or .git.
-
-    Stops at the first .git (file or directory) or PROVENANCE_FILENAME -- except that a
-    dangling gitfile (see `_dangling_gitlink`) is skipped as if absent, but ONLY for a
-    sidecar in that SAME directory. A gitfile marks the root of a separate checkout, so the
-    ascent must never climb past it to a parent tree's sidecar: that sidecar's manifest does
-    not cover the nested checkout's files (gitignored/undeclared dirs), and would vouch for
-    code nobody verified.
-    Returns (parsed sidecar record or None, the skipped dangling gitlink or None).
-    """
+def _ascend_for_sidecar_with_source(
+    cwd: str | Path,
+) -> tuple[dict | None, _BrokenGitlink | None, str]:
+    """Ascend from cwd up to 8 levels looking for a provenance sidecar or .git."""
     cwd_path = Path(cwd).resolve()
     current = cwd_path
     broken: _BrokenGitlink | None = None
+    candidates = (
+        (PROVENANCE_FILENAME, "cisternal-sidecar"),
+        (LEGACY_PROVENANCE_FILENAME, LEGACY_SIDECAR_CHANNEL_SOURCE),
+    )
 
     for _ in range(8):
         git_path = current / ".git"
         if git_path.exists():
             broken = _dangling_gitlink(git_path)
             if broken is None:
-                return None, None
+                return None, None, "cisternal-sidecar"
 
-        sidecar_path = current / PROVENANCE_FILENAME
-        if sidecar_path.exists():
+        for filename, src_label in candidates:
+            sidecar_path = current / filename
+            if not sidecar_path.exists():
+                continue
             try:
                 data = json.loads(sidecar_path.read_text())
                 if (
@@ -263,11 +287,11 @@ def _ascend_for_sidecar(cwd: str | Path) -> tuple[dict | None, _BrokenGitlink | 
                     or "schema_version" not in data
                     or not isinstance(data.get("schema_version"), int)
                 ):
-                    return None, broken
+                    return None, broken, src_label
                 schema_version = data.get("schema_version", 0)
                 if schema_version > MAX_KNOWN_SCHEMA_VERSION:
                     _warnings.warn(
-                        f"myxcel provenance sidecar at {sidecar_path} has schema_version="
+                        f"provenance sidecar at {sidecar_path} has schema_version="
                         f"{schema_version}, newer than this reader understands "
                         f"(max known: {MAX_KNOWN_SCHEMA_VERSION}) -- reading only the fields this version knows about.",
                         stacklevel=2,
@@ -282,19 +306,25 @@ def _ascend_for_sidecar(cwd: str | Path) -> tuple[dict | None, _BrokenGitlink | 
                     "tree_manifest": data.get("tree_manifest") if isinstance(data.get("tree_manifest"), dict) else None,
                     "sidecar_path": str(sidecar_path),
                     "schema_version": schema_version,
-                }, broken
+                }, broken, src_label
             except (json.JSONDecodeError, OSError):
-                return None, broken
+                return None, broken, src_label
 
         if broken is not None:
-            return None, broken  # a gitfile is a checkout boundary: never ascend past it
+            return None, broken, "cisternal-sidecar"  # a gitfile is a checkout boundary: never ascend past it
 
         parent = current.parent
         if parent == current:
             break
         current = parent
 
-    return None, broken
+    return None, broken, "cisternal-sidecar"
+
+
+def _ascend_for_sidecar(cwd: str | Path) -> tuple[dict | None, _BrokenGitlink | None]:
+    """Ascend from cwd up to 8 levels looking for a provenance sidecar or .git."""
+    prov, broken, _ = _ascend_for_sidecar_with_source(cwd)
+    return prov, broken
 
 
 def _sidecar_channel(cwd: str | Path) -> dict | None:
@@ -361,7 +391,7 @@ def _warn_withheld(key: str, reason: str) -> None:
     try:
         _warnings.warn(
             f"provenance channel at {key} withheld its git sha: {reason}. "
-            f"Re-push with a tree-manifest-writing myxcel (#2059), or `myxcel clean` stale files.",
+            f"Re-sync with a tree-manifest-writing push tool or clean stale untracked files.",
             stacklevel=3,
         )
     except Exception:  # noqa: S110  # -W error cannot escape into capture_git_state's catch-all
@@ -430,7 +460,9 @@ def _gate(prov: dict, prov_source: str, cwd: Path) -> GitState:
     # A sha IS claimed: verify it against the tree manifest
 
     # Determine root_dir and manifest based on channel source
-    if prov_source == "myxcel-sidecar":
+    is_sidecar_src = prov_source in ("cisternal-sidecar", LEGACY_SIDECAR_CHANNEL_SOURCE)
+    is_env_src = prov_source in ("cisternal-env", LEGACY_ENV_CHANNEL_SOURCE)
+    if is_sidecar_src:
         sidecar_path_str = prov.get("sidecar_path")
         if not sidecar_path_str:
             # No sidecar_path means we cannot verify against the correct directory
@@ -439,13 +471,13 @@ def _gate(prov: dict, prov_source: str, cwd: Path) -> GitState:
             return _withheld(prov_source, None)
         root_dir = Path(sidecar_path_str).parent
         manifest_dict = prov.get("tree_manifest")
-    else:  # myxcel-env
+    else:
         root_dir = Path(prov.get("root", "."))
         # For env, try to read the sidecar at root to get the manifest
         sidecar_rec = read_sidecar(root_dir)
         sidecar_rec_for_env = sidecar_rec
         if sidecar_rec is None or sidecar_rec.tree_manifest is None:
-            reason = "no tree manifest at MYXCEL_PROVENANCE_ROOT"
+            reason = "no tree manifest at provenance root"
             _warn_withheld(str(root_dir), reason)
             return _withheld(prov_source, None)
         elif sidecar_rec.git_sha != claimed_sha:
@@ -501,7 +533,7 @@ def _gate(prov: dict, prov_source: str, cwd: Path) -> GitState:
     # All checks passed: surface the sha
     # For env channels: dirty = (env says dirty) or (sidecar says dirty) or (manifest doesn't match commit)
     # For sidecar channels: dirty = (record says dirty) or (manifest doesn't match commit)
-    if prov_source == "myxcel-env" and sidecar_rec_for_env is not None:
+    if is_env_src and sidecar_rec_for_env is not None:
         # 3-way clean check: both env and sidecar must say clean
         sidecar_says_clean = _record_says_clean(sidecar_rec_for_env.git_dirty)
         dirty = (not record_says_clean) or (not sidecar_says_clean) or (not manifest.matches_commit)
@@ -544,13 +576,12 @@ def capture_git_state(cwd: Path | None = None) -> GitState:
         cwd_str = str(cwd)
 
         broken: _BrokenGitlink | None = None
-        env_prov = _env_channel(cwd_str)
+        env_prov, env_source = _env_channel_with_source(cwd_str)
         if env_prov is not None:
             prov = env_prov
-            prov_source = "myxcel-env"
+            prov_source = env_source
         else:
-            prov, broken = _ascend_for_sidecar(cwd_str)
-            prov_source = "myxcel-sidecar"
+            prov, broken, prov_source = _ascend_for_sidecar_with_source(cwd_str)
 
         if prov is None:
             live = _capture_live_git_state(cwd)

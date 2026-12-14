@@ -16,6 +16,7 @@ import queue
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from .context import _set_git_state
@@ -243,19 +244,28 @@ def _legacy_log_dir() -> Path:
     return Path.home() / _LEGACY_LOG_DIR_NAME
 
 
-def resolve_log_dir_from_env() -> Path:
+def resolve_log_dir_from_env(
+    *,
+    consumer: str | None = None,
+    extra_env_vars: Sequence[str] = (),
+) -> Path:
     """Resolve JSONL log directory from environment variables only.
 
-    Uses the shared precedence list in ``cisternal.shadow.resolution.LOG_DIR_ENV_VARS``
-    (CISTERNAL_TELEMETRY_LOG_DIR > CISTERNAL_LOG_DIR > BTH_LOG_DIR > CTXP_LOG_DIR).
+    Uses :func:`cisternal.shadow.resolution.resolve_log_dir_env_vars`.
     The first variable that is set decides; an empty or "none" value disables the
     env layer and yields the legacy ``~/.cisternal/logs``. Config files are not
     consulted; use ``resolve_writer_log_dir`` for the full writer resolution.
     """
     # Local import: cisternal.shadow imports this module (via shadow.events).
-    from cisternal.shadow.resolution import LOG_DIR_ENV_VARS, env_setting, is_disabled_value
+    from cisternal.shadow.resolution import (
+        env_setting,
+        is_disabled_value,
+        resolve_log_dir_env_vars,
+    )
 
-    hit = env_setting(LOG_DIR_ENV_VARS)
+    hit = env_setting(
+        resolve_log_dir_env_vars(consumer=consumer, extra_env_vars=extra_env_vars)
+    )
     if hit is None or is_disabled_value(hit[1]):
         return _legacy_log_dir()
     return Path(hit[1].strip())
@@ -265,6 +275,8 @@ def resolve_writer_log_dir(
     *,
     repo_root: Path | None = None,
     user_config_file: Path | None = None,
+    consumer: str | None = None,
+    extra_env_vars: Sequence[str] = (),
 ) -> Path:
     """Resolve the writer's log dir through the shared reader resolver (layers 2-4).
 
@@ -286,6 +298,8 @@ def resolve_writer_log_dir(
                 cli_arg=None,
                 repo_root=repo_root,
                 user_config_file=user_config_file,
+                consumer=consumer,
+                extra_env_vars=extra_env_vars,
             ).path
         except LogDirOffError:
             return _legacy_log_dir()

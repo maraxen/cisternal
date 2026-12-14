@@ -253,7 +253,7 @@ def test_dangling_gitlink_with_matching_manifest_surfaces_verified_sha(tmp_path)
     assert state.hash == head_sha
     assert state.sha == head_sha
     assert state.code_verified is True
-    assert state.provenance_source == "myxcel-sidecar"
+    assert state.provenance_source == "cisternal-sidecar"
     assert state.verification is not None and state.verification.verified is True
 
 
@@ -566,7 +566,7 @@ def test_e2e_real_writer_worktree_gitfile_copied_off_laptop_verifies(tmp_path):
         state = capture_git_state(cluster)
     assert state.sha == head
     assert state.code_verified is True
-    assert state.provenance_source == "myxcel-sidecar"
+    assert state.provenance_source == "cisternal-sidecar"
 
     (cluster / "src" / "m.py").write_text("x = 2\n")
     channels._WARNED.clear()

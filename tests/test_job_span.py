@@ -76,3 +76,19 @@ class TestJobSpan:
         time.sleep(0.05)
         end = next(r for r in shadow.records if r.name == "cluster.step.end")
         assert end.run_uuid == "run-abc"
+
+    def test_job_span_prefers_canonical_cisternal_env_vars(self, temp_log_dir, monkeypatch) -> None:
+        monkeypatch.setenv("CISTERNAL_TASK_ID", "cist-777")
+        monkeypatch.setenv("MYX_JOB_ID", "legacy-111")
+        monkeypatch.setenv("CISTERNAL_RUN_UUID", "cist-uuid")
+        monkeypatch.setenv("MYX_RUN_UUID", "legacy-uuid")
+        shadow = ShadowExporter()
+        init(log_dir=temp_log_dir, exporters=[shadow])
+
+        with job_span("canonical.step"):
+            pass
+
+        time.sleep(0.05)
+        rec = next(r for r in shadow.records if r.name == "canonical.step.start")
+        assert rec.task_id == "cist-777"
+        assert rec.run_uuid == "cist-uuid"

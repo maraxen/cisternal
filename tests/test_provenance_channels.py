@@ -448,11 +448,17 @@ class TestVerificationGating:
         state = capture_git_state(remote)
         assert state.hash == head_sha
         assert state.sha == head_sha
-        assert state.provenance_source == "myxcel-sidecar"
+        assert state.provenance_source == "cisternal-sidecar"
         assert state.code_verified is True
         assert state.verification is not None
         assert state.verification.verified is True
         assert state.dirty is False
+
+        # v0.1.x compat: legacy .myxcel_provenance.json filename still surfaces 'myxcel-sidecar'
+        (remote / PROVENANCE_FILENAME).rename(remote / ".myxcel_provenance.json")
+        state_legacy = capture_git_state(remote)
+        assert state_legacy.sha == head_sha
+        assert state_legacy.provenance_source == "myxcel-sidecar"
 
     def test_modified_file_withheld(self, tmp_path):
         """File modified after manifest was written → withheld, code_verified=False."""
