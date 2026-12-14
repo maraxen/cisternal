@@ -145,7 +145,14 @@ def _parse_verb_spec(item: object) -> VerbSpec:
         msg = f"telemetry registration cli_verbs.subcommands must be a mapping, got {raw_sub!r}"
         raise TelemetrySettingError(msg)
     subcommands = {str(k): str(v) for k, v in raw_sub.items()}
-    tool_family = str(item.get("tool_family", ""))
+    tool_family_raw = item.get("tool_family", "")
+    if tool_family_raw is None:
+        tool_family = ""
+    elif isinstance(tool_family_raw, str):
+        tool_family = tool_family_raw
+    else:
+        msg = f"telemetry registration cli_verbs.tool_family must be a str, got {tool_family_raw!r}"
+        raise TelemetrySettingError(msg)
     g_with_val = _str_tuple(
         item.get("global_flags_with_value", ()), "cli_verbs.global_flags_with_value"
     )
@@ -197,7 +204,7 @@ class Registration:
             defaults.append((behaviour, value))
 
         legacy_raw = data.get("legacy_log_dir_env_vars", ())
-        legacy_env = _str_tuple(legacy_raw, "legacy_log_dir_env_vars") if legacy_raw else ()
+        legacy_env = _str_tuple(legacy_raw, "legacy_log_dir_env_vars")
 
         env_kind_raw = data.get("error_envelope_kind", "ok_false")
         if not isinstance(env_kind_raw, str) or env_kind_raw not in _VALID_ENVELOPE_KINDS:
@@ -525,22 +532,27 @@ def _load_entry_registration(entry: Any) -> Registration | None:
             return loaded
         if isinstance(loaded, Mapping):
             return Registration.from_mapping(loaded)
-        # Tolerate Registration instances created before an importlib/sys.modules reload.
+        # Tolerate Registration instances created before an importlib/sys.modules reload,
+        # routing back through from_mapping so every field stays validated.
         if (
             hasattr(loaded, "plugin")
             and hasattr(loaded, "spans_option")
             and hasattr(loaded, "shadow_option")
             and hasattr(loaded, "defaults")
         ):
-            return Registration(
-                plugin=str(getattr(loaded, "plugin")),
-                spans_option=str(getattr(loaded, "spans_option")),
-                shadow_option=str(getattr(loaded, "shadow_option")),
-                defaults=tuple(getattr(loaded, "defaults")),
-                legacy_log_dir_env_vars=tuple(getattr(loaded, "legacy_log_dir_env_vars", ())),
-                error_envelope_kind=getattr(loaded, "error_envelope_kind", "ok_false"),
-                surface=getattr(loaded, "surface", "v3_middleware"),
-                cli_verbs=tuple(_parse_verb_spec(v) for v in getattr(loaded, "cli_verbs", ())),
+            raw_defaults = getattr(loaded, "defaults")
+            defaults_map = dict(raw_defaults) if not isinstance(raw_defaults, Mapping) else raw_defaults
+            return Registration.from_mapping(
+                {
+                    "plugin": getattr(loaded, "plugin"),
+                    "spans_option": getattr(loaded, "spans_option"),
+                    "shadow_option": getattr(loaded, "shadow_option"),
+                    "defaults": defaults_map,
+                    "legacy_log_dir_env_vars": getattr(loaded, "legacy_log_dir_env_vars", ()),
+                    "error_envelope_kind": getattr(loaded, "error_envelope_kind", "ok_false"),
+                    "surface": getattr(loaded, "surface", "v3_middleware"),
+                    "cli_verbs": getattr(loaded, "cli_verbs", ()),
+                }
             )
         _notice(f"entry point {entry.name!r} in {CONSUMERS_ENTRY_POINT_GROUP} is not a mapping; ignored")
     except Exception as exc:

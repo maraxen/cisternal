@@ -159,6 +159,10 @@ def test_unregistered_without_ep_or_extra_is_flagged_as_extra(
     assert v_extra.verified is True
     assert v_extra.exempt_lock_manifests == (LOCK,)
 
+    # Passing bare str instead of sequence raises TypeError
+    with pytest.raises(TypeError, match="extra_exclude_patterns"):
+        verify_tree(copy, manifest, extra_exclude_patterns=_LOCK_PATTERN.pattern)
+
 
 # ---------------------------------------------------------------- verify_tree
 

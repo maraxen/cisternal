@@ -70,14 +70,15 @@ def _install_sample_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
         def load(self) -> Registration:
             return self._reg
 
+    real_eps = im.entry_points
     monkeypatch.setattr(
         im,
         "entry_points",
-        lambda *, group=None: [
+        lambda **kwargs: [
             _EP(name, plugin, legacy) for name, (plugin, legacy) in sample.items()
         ]
-        if group == CONSUMERS_ENTRY_POINT_GROUP
-        else [],
+        if kwargs.get("group") == CONSUMERS_ENTRY_POINT_GROUP
+        else real_eps(**kwargs),  # type: ignore[arg-type]
     )
 
 

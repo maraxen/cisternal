@@ -725,9 +725,12 @@ def test_registration_optional_s1_fields_and_validation() -> None:
         Registration.from_mapping({**REG, "surface": "invalid_surface"})
     with pytest.raises(TelemetrySettingError, match="legacy_log_dir_env_vars"):
         Registration.from_mapping({**REG, "legacy_log_dir_env_vars": "NOT_A_SEQ"})
+    with pytest.raises(TelemetrySettingError, match="legacy_log_dir_env_vars"):
+        Registration.from_mapping({**REG, "legacy_log_dir_env_vars": ""})
 
 
 def test_discover_all_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
     import importlib.metadata as im
     from cisternal.telemetry_setting import discover_all_registrations
 
@@ -739,16 +742,46 @@ def test_discover_all_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
         def load(self) -> object:
             return self._val
 
+    real_eps = im.entry_points
     monkeypatch.setattr(
         im,
         "entry_points",
-        lambda *, group=None: [
+        lambda **kwargs: [
             _FakeEP("alpha", REG),
             _FakeEP("bad", "not-a-mapping"),
         ]
-        if group == ts.CONSUMERS_ENTRY_POINT_GROUP
-        else [],
+        if kwargs.get("group") == ts.CONSUMERS_ENTRY_POINT_GROUP
+        else real_eps(**kwargs),  # type: ignore[arg-type]
     )
     all_regs = discover_all_registrations()
     assert list(all_regs) == ["alpha"]
     assert all_regs["alpha"].plugin == "maraxiom"
+
+    # Reload resilience: pre-reload Registration + VerbSpec instances load through post-reload discovery
+    from cisternal.telemetry_setting import VerbSpec as PreVerbSpec
+
+    pre_reg = Registration.from_mapping(
+        {
+            **REG,
+            "error_envelope_kind": "error_and_message",
+            "cli_verbs": [PreVerbSpec(binary="demo", subcommands={"run": "demo/run"})],
+        }
+    )
+    old_dict = ts.__dict__.copy()
+    try:
+        reloaded = importlib.reload(ts)
+        assert reloaded.Registration is not Registration
+        monkeypatch.setattr(
+            im,
+            "entry_points",
+            lambda **kwargs: [_FakeEP("alpha", pre_reg)]
+            if kwargs.get("group") == reloaded.CONSUMERS_ENTRY_POINT_GROUP
+            else real_eps(**kwargs),  # type: ignore[arg-type]
+        )
+        post_regs = reloaded.discover_all_registrations()
+        assert isinstance(post_regs["alpha"], reloaded.Registration)
+        assert post_regs["alpha"].error_envelope_kind == "error_and_message"
+        assert isinstance(post_regs["alpha"].cli_verbs[0], reloaded.VerbSpec)
+    finally:
+        ts.__dict__.clear()
+        ts.__dict__.update(old_dict)

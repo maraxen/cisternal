@@ -958,7 +958,11 @@ def verify_tree(
             error=f"{kind}: {exc}",
         )
     patterns: list[re.Pattern[str]] = list(discover_provenance_ignore_patterns())
-    if extra_exclude_patterns:
+    if extra_exclude_patterns is not None:
+        if isinstance(extra_exclude_patterns, (str, bytes)):
+            raise TypeError(
+                "extra_exclude_patterns must be a sequence of regex strings or compiled patterns, not a bare str/bytes"
+            )
         try:
             for item in extra_exclude_patterns:
                 patterns.append(

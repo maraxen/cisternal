@@ -119,10 +119,13 @@ class TestGoldenRedactedFixture:
                     }
                 )
 
+        real_eps = im.entry_points
         monkeypatch.setattr(
             im,
             "entry_points",
-            lambda *, group=None: [_EP()] if group == CONSUMERS_ENTRY_POINT_GROUP else [],
+            lambda **kwargs: [_EP()]
+            if kwargs.get("group") == CONSUMERS_ENTRY_POINT_GROUP
+            else real_eps(**kwargs),  # type: ignore[arg-type]
         )
 
         fixture_path = (

@@ -98,17 +98,18 @@ def mock_hook_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         def load(self) -> Registration:
             return self._reg
 
+    real_eps = im.entry_points
     monkeypatch.setattr(
         im,
         "entry_points",
-        lambda *, group=None: [
+        lambda **kwargs: [
             _EP("bathos", "ok_false"),
             _EP("xperiri", "ok_false"),
             _EP("contemplex", "ok_or_error_code"),
             _EP("myxcel", "error_and_message"),
         ]
-        if group == CONSUMERS_ENTRY_POINT_GROUP
-        else [],
+        if kwargs.get("group") == CONSUMERS_ENTRY_POINT_GROUP
+        else real_eps(**kwargs),  # type: ignore[arg-type]
     )
 
     return {

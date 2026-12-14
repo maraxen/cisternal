@@ -570,7 +570,11 @@ def wire(
     """
     # C6: snapshot at wire-time; post-wire decorations are excluded.
     snapshot_view = snapshot(registry)
-    if exclude:
+    if exclude is not None:
+        if isinstance(exclude, (str, bytes)):
+            raise TypeError(
+                "cisternal.wire(): exclude must be a collection of tool names, not a bare str/bytes"
+            )
         exclude_set = frozenset(exclude)
         snapshot_view = {
             k: v for k, v in snapshot_view.items() if k not in exclude_set

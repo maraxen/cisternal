@@ -92,10 +92,13 @@ def test_bth_log_dir_is_scoped_to_consumer_registration(
                 }
             )
 
+    real_eps = im.entry_points
     monkeypatch.setattr(
         im,
         "entry_points",
-        lambda *, group=None: [_EP()] if group == "cisternal.telemetry_consumers" else [],
+        lambda **kwargs: [_EP()]
+        if kwargs.get("group") == "cisternal.telemetry_consumers"
+        else real_eps(**kwargs),  # type: ignore[arg-type]
     )
     monkeypatch.setenv("CISTERNAL_TELEMETRY_LOG_DIR", str(tmp_path / "X"))
     monkeypatch.setenv("BTH_LOG_DIR", str(tmp_path / "B"))

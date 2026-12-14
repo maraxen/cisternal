@@ -69,7 +69,7 @@ def _nearest_pyproject(start: Path) -> Path | None:
 
 def _user_config_path(consumer: str) -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME") or ""
-    base = Path(xdg) if xdg else Path.home() / ".config"
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
     return base / consumer / "config.toml"
 
 
@@ -124,16 +124,21 @@ def resolve_setting(
         return ResolvedSetting(value=arg, layer="arg", source_path=None, base_dir=None)
 
     # Layer 2: environment variable. Values in disabled_env_values resolve to (None, "env").
+    disabled_tokens = frozenset(v.strip().lower() for v in disabled_env_values)
     if env_var is not None and env_var in os.environ:
         raw = os.environ[env_var]
-        if raw.strip().lower() in disabled_env_values:
+        if raw.strip().lower() in disabled_tokens:
             return ResolvedSetting(value=None, layer="env", source_path=None, base_dir=None)
         return ResolvedSetting(value=raw, layer="env", source_path=None, base_dir=None)
 
     # Layer 3: nearest pyproject.toml [tool.<consumer>].<pyproject_key>.
     if pyproject_key is not None:
-        base = Path.cwd() if start is None else Path(start)
-        pyproject = _nearest_pyproject(base.resolve())
+        try:
+            base = (Path.cwd() if start is None else Path(start)).resolve()
+        except OSError:
+            pyproject = None
+        else:
+            pyproject = _nearest_pyproject(base)
         if pyproject is not None:
             data = _load_toml(pyproject, setting_name=name, on_malformed=on_malformed)
             tool_tbl = data.get("tool", {})

@@ -817,3 +817,8 @@ class TestWireExclude:
         with pytest.raises(CisternalWireError) as exc_info:
             wire(server, expected=["skip_me"], exclude=["skip_me"])
         assert exc_info.value.missing == ["skip_me"]
+
+    def test_exclude_rejects_bare_string(self):
+        server = fastmcp.FastMCP("t-exclude-str")
+        with pytest.raises(TypeError, match="exclude"):
+            wire(server, exclude="skip_me")

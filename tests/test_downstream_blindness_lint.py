@@ -63,17 +63,22 @@ def find_downstream_violations(source: str, *, filename: str = "<string>") -> li
 
     def _check(lineno: int, kind: str, value: str) -> None:
         if _FORBIDDEN_RE.search(_subwords(value)):
-            hits.append(f"{filename}:{lineno} [{kind}] {value!r}")
+            preview = value if len(value) <= 100 else value[:97] + "..."
+            hits.append(f"{filename}:{lineno} [{kind}] {preview!r}")
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 _check(node.lineno, "import", alias.name)
+                if alias.asname:
+                    _check(node.lineno, "import-as", alias.asname)
         elif isinstance(node, ast.ImportFrom):
             if node.module:
                 _check(node.lineno, "importfrom", node.module)
             for alias in node.names:
                 _check(node.lineno, "importfrom-name", alias.name)
+                if alias.asname:
+                    _check(node.lineno, "importfrom-as", alias.asname)
         elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             _check(node.lineno, "def", node.name)
         elif isinstance(node, ast.arg):
@@ -89,7 +94,7 @@ def find_downstream_violations(source: str, *, filename: str = "<string>") -> li
             and isinstance(node.value, str)
             and id(node) not in doc_ids
         ):
-            _check(node.lineno, "str", node.value[:100])
+            _check(node.lineno, "str", node.value)
     return hits
 
 
@@ -123,6 +128,8 @@ def test_allowed_legacy_shims_carry_sunset_notice() -> None:
         "def f(myxcel_version: str = ''): return myxcel_version",
         "X = 'BTH_LOG_DIR'",
         "Y = f'prefix/{ctxp_id}'",
+        "import os as bathos",
+        "BIG = '" + ("a " * 60) + "bathos'",
     ],
 )
 def test_downstream_lint_negative_controls(snippet: str) -> None:

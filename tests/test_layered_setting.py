@@ -147,8 +147,10 @@ def test_user_config_tool_table_fallback(
 
 
 def test_malformed_toml_policies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    import logging
+
     xdg = tmp_path / "xdg"
     (xdg / "demo").mkdir(parents=True)
     (xdg / "demo" / "config.toml").write_text("broken = [", encoding="utf-8")
@@ -173,16 +175,18 @@ def test_malformed_toml_policies(
     )
     assert res_ignore == ResolvedSetting(value="fallback", layer="default")
 
-    res_warn = resolve_setting(
-        "demo",
-        "my_setting",
-        pyproject_key="k",
-        user_config_key="k",
-        start=tmp_path,
-        default="fallback",
-        on_malformed="warn",
-    )
+    with caplog.at_level(logging.WARNING, logger="cisternal.layered_setting"):
+        res_warn = resolve_setting(
+            "demo",
+            "my_setting",
+            pyproject_key="k",
+            user_config_key="k",
+            start=tmp_path,
+            default="fallback",
+            on_malformed="warn",
+        )
     assert res_warn == ResolvedSetting(value="fallback", layer="default")
+    assert any("malformed" in rec.message and "my_setting" in rec.message for rec in caplog.records)
 
     # Higher layer winning does NOT inspect malformed lower file
     assert (
