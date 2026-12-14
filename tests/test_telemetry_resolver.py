@@ -730,8 +730,10 @@ def test_registration_optional_s1_fields_and_validation() -> None:
 
 
 def test_discover_all_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib
     import importlib.metadata as im
+    import importlib.util
+    import sys
+    from cisternal.telemetry_setting import VerbSpec as PreVerbSpec
     from cisternal.telemetry_setting import discover_all_registrations
 
     class _FakeEP:
@@ -757,8 +759,13 @@ def test_discover_all_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
     assert list(all_regs) == ["alpha"]
     assert all_regs["alpha"].plugin == "maraxiom"
 
-    # Reload resilience: pre-reload Registration + VerbSpec instances load through post-reload discovery
-    from cisternal.telemetry_setting import VerbSpec as PreVerbSpec
+    # Reload resilience: Registration + VerbSpec instances from a separate module copy
+    # still validate and load cleanly through discover_all_registrations() without touching sys.modules.
+    spec = importlib.util.spec_from_file_location("_cisternal_ts_reloaded", ts.__file__)
+    assert spec is not None and spec.loader is not None
+    reloaded = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "_cisternal_ts_reloaded", reloaded)
+    spec.loader.exec_module(reloaded)
 
     pre_reg = Registration.from_mapping(
         {
@@ -767,21 +774,15 @@ def test_discover_all_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
             "cli_verbs": [PreVerbSpec(binary="demo", subcommands={"run": "demo/run"})],
         }
     )
-    old_dict = ts.__dict__.copy()
-    try:
-        reloaded = importlib.reload(ts)
-        assert reloaded.Registration is not Registration
-        monkeypatch.setattr(
-            im,
-            "entry_points",
-            lambda **kwargs: [_FakeEP("alpha", pre_reg)]
-            if kwargs.get("group") == reloaded.CONSUMERS_ENTRY_POINT_GROUP
-            else real_eps(**kwargs),  # type: ignore[arg-type]
-        )
-        post_regs = reloaded.discover_all_registrations()
-        assert isinstance(post_regs["alpha"], reloaded.Registration)
-        assert post_regs["alpha"].error_envelope_kind == "error_and_message"
-        assert isinstance(post_regs["alpha"].cli_verbs[0], reloaded.VerbSpec)
-    finally:
-        ts.__dict__.clear()
-        ts.__dict__.update(old_dict)
+    assert reloaded.Registration is not Registration
+    monkeypatch.setattr(
+        im,
+        "entry_points",
+        lambda **kwargs: [_FakeEP("alpha", pre_reg)]
+        if kwargs.get("group") == reloaded.CONSUMERS_ENTRY_POINT_GROUP
+        else real_eps(**kwargs),  # type: ignore[arg-type]
+    )
+    post_regs = reloaded.discover_all_registrations()
+    assert isinstance(post_regs["alpha"], reloaded.Registration)
+    assert post_regs["alpha"].error_envelope_kind == "error_and_message"
+    assert isinstance(post_regs["alpha"].cli_verbs[0], reloaded.VerbSpec)
