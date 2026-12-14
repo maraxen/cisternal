@@ -6,8 +6,58 @@ Bypasses heavy CLI framework loading to satisfy the <= 150 ms cold start budget 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Sequence
+
+
+def _emit_deny(reason: str) -> None:
+    deny = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+    sys.stdout.write(json.dumps(deny) + "\n")
+    sys.stdout.flush()
+
+
+def _parse_policy_options(args: Sequence[str]) -> tuple[str | None, str | None, str | None]:
+    policy_file = os.environ.get("CISTERNAL_POLICY_FILE", "").strip() or None
+    log_file = os.environ.get("CISTERNAL_POLICY_LOG", "").strip() or None
+    mode = os.environ.get("CISTERNAL_POLICY_MODE", "").strip() or None
+
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--policy" and i + 1 < len(args):
+            policy_file = args[i + 1].strip() or None
+            i += 2
+            continue
+        if arg.startswith("--policy="):
+            policy_file = arg.partition("=")[2].strip() or None
+            i += 1
+            continue
+        if arg == "--log" and i + 1 < len(args):
+            log_file = args[i + 1].strip() or None
+            i += 2
+            continue
+        if arg.startswith("--log="):
+            log_file = arg.partition("=")[2].strip() or None
+            i += 1
+            continue
+        if arg == "--mode" and i + 1 < len(args):
+            mode = args[i + 1].strip() or None
+            i += 2
+            continue
+        if arg.startswith("--mode="):
+            mode = arg.partition("=")[2].strip() or None
+            i += 1
+            continue
+        i += 1
+
+    return policy_file, log_file, mode
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -19,17 +69,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     subcommand = argv[0].strip()
+    policy_file, log_file, mode_override = _parse_policy_options(argv[1:])
+
+    is_policy_cmd = subcommand in ("policy-check", "policy_check")
+    is_pre_tool_cmd = subcommand in ("pre-tool-use", "pre_tool_use")
+
+    if is_policy_cmd and policy_file is None:
+        sys.stderr.write("cisternal-hook policy-check requires --policy or CISTERNAL_POLICY_FILE\n")
+        sys.stderr.flush()
+        return 2
+
+    def _fail_closed_for_active_policy(reason: str) -> int:
+        effective_mode = mode_override
+        if effective_mode is None and policy_file is not None:
+            try:
+                from cisternal.usage.policy_hook import load_policy
+
+                effective_mode = load_policy(policy_file).mode
+            except Exception:
+                effective_mode = "enforce"
+        if effective_mode in ("off", "shadow"):
+            return 0
+        _emit_deny(reason)
+        return 0
 
     try:
         raw_in = sys.stdin.read()
         if not raw_in.strip():
+            if policy_file is not None and (is_pre_tool_cmd or is_policy_cmd):
+                return _fail_closed_for_active_policy(
+                    "path/URL policy hook received empty stdin; failing closed"
+                )
             return 0
         payload = json.loads(raw_in)
-    except Exception:
-        # Fail open on unreadable/invalid input
+    except Exception as exc:
+        if policy_file is not None and (is_pre_tool_cmd or is_policy_cmd):
+            return _fail_closed_for_active_policy(
+                f"path/URL policy hook received invalid stdin JSON ({type(exc).__name__}); failing closed"
+            )
+        # Fail open on unreadable/invalid input when no policy is active
         return 0
 
     if not isinstance(payload, dict):
+        if policy_file is not None and (is_pre_tool_cmd or is_policy_cmd):
+            return _fail_closed_for_active_policy(
+                "path/URL policy hook payload is not a JSON object; failing closed"
+            )
         return 0
 
     if subcommand in ("pre-tool-use", "pre_tool_use"):
@@ -46,16 +131,41 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"({type(exc).__name__}), so this call is denied (fail closed)"
             )
         if denial is not None:
-            deny = {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": denial,
-                }
-            }
-            sys.stdout.write(json.dumps(deny) + "\n")
+            _emit_deny(denial)
+            return 0
+
+    if policy_file is not None and subcommand in (
+        "pre-tool-use",
+        "pre_tool_use",
+        "policy-check",
+        "policy_check",
+    ):
+        # Policy hook also runs outside the fail-open try below when a policy is active.
+        try:
+            from cisternal.usage.policy_hook import handle_policy_hook
+
+            policy_deny = handle_policy_hook(
+                payload,
+                policy_file,
+                log_path=log_file,
+                mode_override=mode_override,
+            )
+        except Exception as exc:
+            if mode_override in ("off", "shadow"):
+                policy_deny = None
+            else:
+                _emit_deny(
+                    "path/URL policy hook could not run "
+                    f"({type(exc).__name__}), so this call is denied (fail closed)"
+                )
+                return 0
+        if policy_deny is not None:
+            sys.stdout.write(json.dumps(policy_deny) + "\n")
             sys.stdout.flush()
             return 0
+
+    if subcommand in ("policy-check", "policy_check"):
+        return 0
 
     try:
         if subcommand in ("pre-tool-use", "pre_tool_use"):

@@ -104,6 +104,44 @@ def hook_post_tool_failure() -> None:
     main(["post-tool-failure"])
 
 
+@hook_app.command(name="policy-check")
+def hook_policy_check(
+    *,
+    policy: Annotated[
+        str | None,
+        cyclopts.Parameter(
+            name=["--policy"],
+            help="Path to TOML or JSON path/URL deny policy.",
+        ),
+    ] = None,
+    log: Annotated[
+        str | None,
+        cyclopts.Parameter(
+            name=["--log"],
+            help="Path to append-only JSONL decision log.",
+        ),
+    ] = None,
+    mode: Annotated[
+        str | None,
+        cyclopts.Parameter(
+            name=["--mode"],
+            help="Optional mode override (off|shadow|advisory|enforce).",
+        ),
+    ] = None,
+) -> None:
+    """Evaluate a PreToolUse payload against a path/URL policy."""
+    from cisternal.usage.cli_hook import main
+
+    argv = ["policy-check"]
+    if policy is not None:
+        argv.extend(["--policy", policy])
+    if log is not None:
+        argv.extend(["--log", log])
+    if mode is not None:
+        argv.extend(["--mode", mode])
+    main(argv)
+
+
 from cisternal.shadow.cli import shadow_app  # noqa: E402
 app.command(shadow_app)
 
