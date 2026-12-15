@@ -5,6 +5,17 @@ All notable changes to cisternal are recorded here. The project is beta: the pub
 but may still change before `1.0`. Entries are written per change and grouped under the release
 that ships them; unreleased work sits under "Unreleased".
 
+## 0.1.16 (2026-12-15)
+
+### Added
+
+- **`cisternal.layered_setting`, scoped log-dir resolution, and extended consumer registration (`Ecosystem S1`).** Added the stdlib-only 5-layer setting resolver (`resolve_setting`, `ResolvedSetting`, `LayeredSettingError`), `exclude=` parameter on `cisternal.wire()`, `cisternal.provenance_ignore_patterns` entry-point discovery with `is_exempt_untracked_file` and `extra_exclude_patterns`, scoped `resolve_log_dir(..., consumer=None, extra_env_vars=())`, stdlib `VerbSpec` and extended `Registration` metadata (`legacy_log_dir_env_vars`, `error_envelope_kind`, `surface`, `cli_verbs`) with `discover_all_registrations()`, and the AST downstream-blindness CI gate (`tests/test_downstream_blindness_lint.py`). PR #98 (#4061).
+- **Generic `PreToolUse` path-and-URL policy hook (`cisternal.usage` WP23).** Added consumer-configurable path and URL policy checking for `PreToolUse` hook dispatch. PR #97.
+
+### Changed
+
+- **Purified `cisternal` substrate modules for downstream blindness.** Generalized all 16 downstream-aware modules under `src/cisternal/` to consumer-neutral primitives (`OkFalseEnvelopeAdapter`, `OkOrErrorCodeAdapter`, `ErrorAndMessageAdapter`, `namespace="cisternal"`) and isolated sunset-dated `v0.1.x` compatibility shims in `adapters/_legacy_aliases.py`, `provenance/_wire_compat.py`, and `telemetry/_legacy_env.py` (scheduled for removal in `v0.2.0`). PR #98 (#4061).
+
 ## 0.1.15 (2026-12-14)
 
 ### Added
