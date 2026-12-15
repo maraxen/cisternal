@@ -439,7 +439,9 @@ class NumPyComparisonBackend:
         try:
             dist_ver = importlib.metadata.version("cisternal-core")
         except importlib.metadata.PackageNotFoundError:
-            dist_ver = "0.1.0"
+            from cisternal_core import __version__
+
+            dist_ver = __version__
         return {
             "name": "numpy",
             "distribution": "cisternal-core",
