@@ -412,6 +412,41 @@ class TestAdapterFixturesCompleteness:
             fixture_file = _FIXTURES_DIR / fixture_name
             assert fixture_file.is_file(), f"Missing fixture file: {fixture_file}"
 
+    @pytest.fixture(autouse=True)
+    def _mock_consumer_envelopes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import importlib.metadata as im
+        from cisternal.telemetry_setting import CONSUMERS_ENTRY_POINT_GROUP, Registration
+
+        class _EP:
+            def __init__(self, name: str, kind: str) -> None:
+                self.name = name
+                self._reg = Registration.from_mapping(
+                    {
+                        "plugin": name,
+                        "spans_option": "telemetry_spans",
+                        "shadow_option": "telemetry_shadow",
+                        "defaults": {"spans": False, "shadow": False},
+                        "error_envelope_kind": kind,
+                    }
+                )
+
+            def load(self) -> Registration:
+                return self._reg
+
+        real_eps = im.entry_points
+        monkeypatch.setattr(
+            im,
+            "entry_points",
+            lambda **kwargs: [
+                _EP("bathos", "ok_false"),
+                _EP("xperiri", "ok_false"),
+                _EP("contemplex", "ok_or_error_code"),
+                _EP("myxcel", "error_and_message"),
+            ]
+            if kwargs.get("group") == CONSUMERS_ENTRY_POINT_GROUP
+            else real_eps(**kwargs),  # type: ignore[arg-type]
+        )
+
     @pytest.mark.parametrize("fixture_name", list(FIXTURE_EXPECTATIONS.keys()))
     def test_each_fixture_produces_exact_expected_outcome(
         self, tmp_path: Path, fixture_name: str
@@ -609,11 +644,14 @@ class TestServerEnvelopeEdgeCases:
         assert is_err is False
 
     def test_contemplex_error_code_with_missing_ok_is_error(self) -> None:
-        """contemplex: if ok is missing (None) and error_code is present -> is error."""
+        """contemplex: if ok is missing (None) and error_code is present -> is error (ok_or_error_code)."""
         resp = {"error_code": "GATE_BLOCKED", "message": "Blocked"}
-        is_err, code, msg = classify_mcp_error("contemplex/reply", resp)
+        is_err, code, msg = classify_mcp_error(
+            "contemplex/reply", resp, error_envelope_kind="ok_or_error_code"
+        )
         assert is_err is True
         assert code == "GATE_BLOCKED"
+        assert msg == "Blocked"
 
     def test_contemplex_ok_false_without_error_code_is_error(self) -> None:
         """contemplex: ok is False without error_code is still an error."""

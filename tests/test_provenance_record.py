@@ -35,8 +35,34 @@ def test_json_key_set_is_exactly_schema_v1():
     assert set(payload.keys()) == {
         "schema_version", "provenance_status", "git_sha", "git_branch", "git_dirty",
         "dirty_content_id", "capture_stage", "sync_state", "computed_at",
-        "provenance_root", "remote", "project", "worktree", "myxcel_version",
+        "provenance_root", "remote", "project", "worktree", "tool_version",
     }
+
+
+def test_legacy_myxcel_version_reads_into_tool_version(tmp_path):
+    """v0.1.x compat: JSON carrying legacy 'myxcel_version' populates record.tool_version."""
+    legacy_path = tmp_path / "legacy.json"
+    legacy_path.write_text(
+        json.dumps(
+            {
+                **_BASE_KWARGS,
+                "myxcel_version": "0.9.1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    recovered = read_state_record(legacy_path)
+    assert recovered is not None
+    assert recovered.tool_version == "0.9.1"
+
+
+def test_state_record_path_namespace_defaults_to_cisternal():
+    from cisternal.provenance.record import state_record_path
+
+    p_default = state_record_path("engaging", "proj")
+    p_legacy = state_record_path("engaging", "proj", namespace="myxcel")
+    assert ".local/share/cisternal/provenance/engaging/proj/state.json" in str(p_default)
+    assert ".local/share/myxcel/provenance/engaging/proj/state.json" in str(p_legacy)
 
 
 def test_to_json_bytes_sorted_keys_and_trailing_newline():
@@ -81,8 +107,13 @@ def test_from_env_absent_schema_returns_none():
 
 def test_from_env_unrecognized_status_returns_none():
     env = to_env(ProvenanceRecord(**_BASE_KWARGS))
-    env["MYXCEL_PROVENANCE_STATUS"] = "bogus"
+    env["CISTERNAL_PROVENANCE_STATUS"] = "bogus"
     assert from_env(env) is None
+
+    # v0.1.x legacy-only env path also validates status
+    legacy_only = {k: v for k, v in env.items() if k.startswith("MYXCEL_")}
+    legacy_only["MYXCEL_PROVENANCE_STATUS"] = "bogus"
+    assert from_env(legacy_only) is None
 
 
 def test_write_and_read_state_record_roundtrip(tmp_path):

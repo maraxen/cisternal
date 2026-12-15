@@ -79,6 +79,39 @@ def mock_hook_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         encoding="utf-8",
     )
 
+    import importlib.metadata as im
+    from cisternal.telemetry_setting import CONSUMERS_ENTRY_POINT_GROUP, Registration
+
+    class _EP:
+        def __init__(self, name: str, kind: str) -> None:
+            self.name = name
+            self._reg = Registration.from_mapping(
+                {
+                    "plugin": name,
+                    "spans_option": "telemetry_spans",
+                    "shadow_option": "telemetry_shadow",
+                    "defaults": {"spans": False, "shadow": False},
+                    "error_envelope_kind": kind,
+                }
+            )
+
+        def load(self) -> Registration:
+            return self._reg
+
+    real_eps = im.entry_points
+    monkeypatch.setattr(
+        im,
+        "entry_points",
+        lambda **kwargs: [
+            _EP("bathos", "ok_false"),
+            _EP("xperiri", "ok_false"),
+            _EP("contemplex", "ok_or_error_code"),
+            _EP("myxcel", "error_and_message"),
+        ]
+        if kwargs.get("group") == CONSUMERS_ENTRY_POINT_GROUP
+        else real_eps(**kwargs),  # type: ignore[arg-type]
+    )
+
     return {
         "home": fake_home,
         "xdg": fake_xdg,

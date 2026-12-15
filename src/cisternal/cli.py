@@ -183,8 +183,8 @@ def telemetry_doctor(
         cyclopts.Parameter(
             name=["--consumer"],
             help=(
-                "Scope telemetry_gate to one consumer "
-                "(bathos|contemplex|xperiri|myxcel; see CISTERNAL_DOCTOR_CONSUMER)."
+                "Scope telemetry_gate to one registered consumer "
+                "(see CISTERNAL_DOCTOR_CONSUMER)."
             ),
         ),
     ] = None,
@@ -229,7 +229,7 @@ def telemetry_where(
         cyclopts.Parameter(
             name=["--consumer"],
             help=(
-                "Consumer to report on (for example maraxiom). Its registered default is found through "
+                "Consumer to report on. Its registered default is found through "
                 "the cisternal.telemetry_consumers entry point, so a consumer that is not installed in "
                 "this environment shows as unregistered."
             ),

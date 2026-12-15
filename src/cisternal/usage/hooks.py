@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from cisternal.telemetry_setting import ErrorEnvelopeKind, discover_registration
 from cisternal.usage.paths import atomic_append_jsonl, resolve_sessions_dir
 from cisternal.usage.registrations import ActiveRegistrations, scan_active_registrations
 from cisternal.usage.transcript import canonical_tool_key, parse_cli_commands
@@ -33,17 +34,14 @@ def classify_mcp_error(
     tool_response: Any,
     *,
     is_protocol_error: bool = False,
+    error_envelope_kind: ErrorEnvelopeKind | None = None,
 ) -> tuple[bool, str | None, str | None]:
-    """Classify tool result into (is_error, error_code, error_message) per server rules.
+    """Classify tool result into ``(is_error, error_code, error_message)``.
 
-    Rules:
-    - Protocol error: returns True, "PROTOCOL_ERROR", extracted message.
-    - Non-protocol error: decode JSON text from tool_response.
-      - bathos, xperiri: top-level ok is False.
-      - contemplex: top-level ok is False or (bool(error_code) and ok is not True).
-      - myxcel: top-level dict where isinstance(error, str) and bool(error) and isinstance(message, str) and ok is not True.
-      - default servers: top-level ok is False.
-      - Nested data keys (e.g. SQL rows with 'error' column) when top-level ok is True are NOT errors.
+    Envelope shapes:
+    - ``"ok_false"`` (default): top-level ``ok is False``.
+    - ``"ok_or_error_code"``: top-level ``ok is False`` or ``(bool(error_code) and ok is not True)``.
+    - ``"error_and_message"``: top-level dict with non-empty str ``error``, str ``message``, and ``ok is not True``.
     """
     if is_protocol_error:
         msg: str | None = None
@@ -111,16 +109,13 @@ def classify_mcp_error(
         return False, None, None
 
     server = canonical_key.split("/", 1)[0] if "/" in canonical_key else ""
+    kind = error_envelope_kind
+    if kind is None:
+        reg = discover_registration(server) if server else None
+        kind = reg.error_envelope_kind if reg is not None else "ok_false"
 
-    # Envelope classification rules:
-    if server in ("bathos", "xperiri"):
-        if resp_obj.get("ok") is False:
-            err_code = resp_obj.get("error_code") or resp_obj.get("error") or "error"
-            msg = resp_obj.get("error") or resp_obj.get("message") or ""
-            return True, str(err_code), str(msg)
-        return False, None, None
-
-    if server == "contemplex":
+    # Envelope classification rules by ErrorEnvelopeKind:
+    if kind == "ok_or_error_code":
         ok_val = resp_obj.get("ok")
         err_code = resp_obj.get("error_code")
         if ok_val is False or (bool(err_code) and ok_val is not True):
@@ -129,7 +124,7 @@ def classify_mcp_error(
             return True, code, msg
         return False, None, None
 
-    if server == "myxcel":
+    if kind == "error_and_message":
         err = resp_obj.get("error")
         msg = resp_obj.get("message")
         ok_val = resp_obj.get("ok")
@@ -142,10 +137,10 @@ def classify_mcp_error(
             return True, err, msg
         return False, None, None
 
-    # Default rule for any other server
+    # Default ("ok_false"):
     if resp_obj.get("ok") is False:
         err_code = resp_obj.get("error_code") or resp_obj.get("error") or "error"
-        msg = resp_obj.get("message") or resp_obj.get("error") or ""
+        msg = resp_obj.get("error") or resp_obj.get("message") or ""
         return True, str(err_code), str(msg)
 
     return False, None, None

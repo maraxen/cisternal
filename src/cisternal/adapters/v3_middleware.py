@@ -35,7 +35,7 @@ from typing import Any
 
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from cisternal.telemetry.context import _last_recovery_var, mcp_request_id_var
-from cisternal.adapters.base import AdapterBase, BathosAdapter
+from cisternal.adapters.base import AdapterBase, DictEnvelopeAdapter
 from cisternal.adapters.workspace_middleware import WorkspaceContextMiddleware
 
 
@@ -86,7 +86,7 @@ class CisternalMiddleware(Middleware):
         *,
         workspace_context: bool = False,
     ) -> None:
-        self._adapter = adapter or BathosAdapter()
+        self._adapter = adapter or DictEnvelopeAdapter()
         self._reraise = reraise
         self._workspace_middleware: WorkspaceContextMiddleware | None = (
             WorkspaceContextMiddleware() if workspace_context else None

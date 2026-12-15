@@ -79,12 +79,13 @@ import tempfile
 import time
 import math
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, cast
 
 from .capture import clean_git_env
-from .record import PROVENANCE_FILENAME
+from .record import PROVENANCE_FILENAMES
 
 logger = logging.getLogger(__name__)
 
@@ -102,22 +103,58 @@ BUILTIN_EXTRA_EXCLUDES = ("__pycache__/",)
 # Deliberately NOT "*.pyc": a sourceless legacy-location src/pkg/mod.pyc IS importable
 # (SourcelessFileLoader), so it must still be reported as an extra.
 
-# bathos writes `<script>.bth.<run-uuid>.bth.lock.toml` next to the script on every tracked run. On a no-.git host that
-# directory is a declared dir, so without an exemption each run would un-verify the host for the next one (myxcel debt 2296
-# class). It is a TOML data file the run itself writes -- it cannot be imported or executed -- so exactly this basename shape
-# is exempt from the EXTRAS check, and only while untracked (a manifest that lists it verifies it by content like any file).
-# Deliberately narrow: the uuid is required and lowercase, and the tail is exactly `.bth.lock.toml`, so an importable
-# `....bth.lock.py`, a truncated uuid or a bare `x.bth.lock.toml` is still reported as an extra.
-_BATHOS_LOCK_MANIFEST_RE = re.compile(
-    r"^.+\.bth\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.bth\.lock\.toml$"
-)
+PROVENANCE_IGNORE_PATTERNS_EP_GROUP = "cisternal.provenance_ignore_patterns"
 
 
-def is_bathos_lock_manifest(relpath: str) -> bool:
-    """True iff ``relpath``'s basename is exactly bathos's run-lock shape ``<stem>.bth.<uuid>.bth.lock.toml``."""
-    # fullmatch, not match: `$` also matches before a trailing "\n" (git -z and os.walk both return such names), which would exempt a name
-    # that is not exactly the lock shape.
-    return _BATHOS_LOCK_MANIFEST_RE.fullmatch(posixpath.basename(relpath)) is not None
+def _compile_ignore_item(raw: Any, out: list[re.Pattern[str]], *, source: str) -> None:
+    if isinstance(raw, re.Pattern):
+        out.append(raw)
+    elif isinstance(raw, str):
+        if raw:
+            out.append(re.compile(raw))
+    elif isinstance(raw, Iterable) and not isinstance(raw, (bytes, Mapping)):
+        for sub in raw:
+            _compile_ignore_item(sub, out, source=source)
+    else:
+        logger.warning(
+            "%s entry ignored: expected regex str, compiled Pattern, or iterable, got %r",
+            source,
+            raw,
+        )
+
+
+def discover_provenance_ignore_patterns() -> tuple[re.Pattern[str], ...]:
+    """Discover regex basename ignore patterns via ``cisternal.provenance_ignore_patterns``."""
+    from importlib.metadata import entry_points
+
+    patterns: list[re.Pattern[str]] = []
+    for entry in entry_points(group=PROVENANCE_IGNORE_PATTERNS_EP_GROUP):
+        try:
+            loaded = entry.load()
+            if callable(loaded) and not isinstance(loaded, (str, re.Pattern)):
+                loaded = loaded()
+            _compile_ignore_item(
+                loaded,
+                patterns,
+                source=f"{PROVENANCE_IGNORE_PATTERNS_EP_GROUP}:{entry.name}",
+            )
+        except Exception as exc:
+            logger.warning(
+                "entry point %r in %s failed to load (%s); ignored",
+                entry.name,
+                PROVENANCE_IGNORE_PATTERNS_EP_GROUP,
+                exc,
+            )
+    return tuple(patterns)
+
+
+def is_exempt_untracked_file(
+    relpath: str,
+    patterns: Sequence[re.Pattern[str]],
+) -> bool:
+    """True iff *relpath*'s basename fullmatches at least one registered ignore pattern."""
+    base = posixpath.basename(relpath)
+    return any(pat.fullmatch(base) is not None for pat in patterns)
 
 
 def blob_id(data: bytes) -> str:
@@ -613,7 +650,7 @@ def build_tree_manifest(
         )
 
         for path_str in sorted(paths):
-            if path_str == PROVENANCE_FILENAME or not path_str:
+            if path_str in PROVENANCE_FILENAMES or not path_str:
                 continue
 
             # Validate UTF-8 for caller-supplied paths
@@ -899,6 +936,7 @@ def verify_tree(
     dirty_content_id: str | None = None,
     max_bytes: int = DEFAULT_MAX_BYTES,
     max_seconds: float | None = None,
+    extra_exclude_patterns: Sequence[str | re.Pattern[str]] | None = None,
 ) -> TreeVerification:
     """Verify a tree manifest against disk (see ``_verify_tree_impl``).
 
@@ -919,8 +957,42 @@ def verify_tree(
             extras_ignore_aware=False, tree_id=None, dirty_content_id_consistent=None,
             error=f"{kind}: {exc}",
         )
+    patterns: list[re.Pattern[str]] = list(discover_provenance_ignore_patterns())
+    if extra_exclude_patterns is not None:
+        if isinstance(extra_exclude_patterns, (str, bytes)):
+            raise TypeError(
+                "extra_exclude_patterns must be a sequence of regex strings or compiled patterns, not a bare str/bytes"
+            )
+        try:
+            for item in extra_exclude_patterns:
+                patterns.append(
+                    item if isinstance(item, re.Pattern) else re.compile(item)
+                )
+        except Exception as exc:  # noqa: BLE001 - verify_tree never raises
+            return TreeVerification(
+                verified=False,
+                n_files=n_files,
+                n_match=0,
+                mismatched=(),
+                missing=(),
+                extra_untracked_under_declared_dirs=(),
+                mode_changed=(),
+                manifest_ok=False,
+                extras_ignore_aware=False,
+                tree_id=None,
+                dirty_content_id_consistent=None,
+                error=f"invalid exclude pattern: {exc}",
+                budget_seconds=seconds,
+                budget_source=source,
+            )
     result = _verify_tree_impl(
-        root, manifest, cwd=cwd, dirty_content_id=dirty_content_id, max_bytes=max_bytes, max_seconds=seconds
+        root,
+        manifest,
+        cwd=cwd,
+        dirty_content_id=dirty_content_id,
+        max_bytes=max_bytes,
+        max_seconds=seconds,
+        exclude_patterns=tuple(patterns),
     )
     return replace(result, budget_seconds=seconds, budget_source=source)
 
@@ -933,6 +1005,7 @@ def _verify_tree_impl(
     dirty_content_id: str | None = None,
     max_bytes: int = DEFAULT_MAX_BYTES,
     max_seconds: float,
+    exclude_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> TreeVerification:
     """Verify a tree manifest against disk.
 
@@ -1232,8 +1305,8 @@ def _verify_tree_impl(
         extras_ignore_aware = False
 
         def _record_extra(rel: str) -> None:
-            """The one place an untracked file becomes an extra; bathos run-lock manifests are reported, not counted."""
-            (exempt_locks if is_bathos_lock_manifest(rel) else extras).append(rel)
+            """The one place an untracked file becomes an extra; EP-exempt files are reported, not counted."""
+            (exempt_locks if is_exempt_untracked_file(rel, exclude_patterns) else extras).append(rel)
 
         # If there are no scan dirs and no cwd dir, skip extras scanning
         if not scan_dirs_list and cwd_dir_to_scan is None:
@@ -1322,7 +1395,7 @@ def _verify_tree_impl(
                                 extras_ignore_aware = True
                                 listed_files = result.stdout.decode("utf-8", errors="replace").split("\0")
                                 for f in listed_files:
-                                    if f and f != PROVENANCE_FILENAME and f not in known_paths:
+                                    if f and f not in PROVENANCE_FILENAMES and f not in known_paths:
                                         _record_extra(f)
                             else:
                                 # git failed
@@ -1410,7 +1483,7 @@ def _verify_tree_impl(
                             if result_cwd.returncode == 0:
                                 listed_files = result_cwd.stdout.decode("utf-8", errors="replace").split("\0")
                                 for f in listed_files:
-                                    if f and f != PROVENANCE_FILENAME and f not in known_paths:
+                                    if f and f not in PROVENANCE_FILENAMES and f not in known_paths:
                                         # Only add if it's a direct child (no "/" after the cwd prefix)
                                         relpath = f[len(cwd_dir_to_scan) + 1:] if f.startswith(cwd_dir_to_scan + "/") else ""
                                         if relpath and "/" not in relpath:
@@ -1471,7 +1544,7 @@ def _verify_tree_impl(
                                     full_path = Path(dirpath) / fname
                                     relpath = full_path.relative_to(root_resolved)
                                     relpath_str = str(relpath).replace(os.sep, "/")
-                                    if relpath_str not in known_paths and relpath_str != PROVENANCE_FILENAME:
+                                    if relpath_str not in known_paths and relpath_str not in PROVENANCE_FILENAMES:
                                         _record_extra(relpath_str)
                         # Scan cwd dir non-recursively
                         if cwd_dir_to_scan is not None:
@@ -1481,7 +1554,7 @@ def _verify_tree_impl(
                                     if entry.is_file(follow_symlinks=False):
                                         relpath = Path(entry.path).relative_to(root_resolved)
                                         relpath_str = str(relpath).replace(os.sep, "/")
-                                        if relpath_str not in known_paths and relpath_str != PROVENANCE_FILENAME:
+                                        if relpath_str not in known_paths and relpath_str not in PROVENANCE_FILENAMES:
                                             _record_extra(relpath_str)
 
             except Exception as e:
@@ -1516,7 +1589,7 @@ def _verify_tree_impl(
         if exempt_sorted:
             # The names are on TreeVerification, which downstream provenance records do not carry; log them so the exemption is visible.
             logger.info(
-                "verify_tree: %d bathos run-lock manifest(s) under %s exempted from the extras check: %s",
+                "verify_tree: %d exempt untracked file(s) under %s excluded from the extras check: %s",
                 len(exempt_sorted),
                 root,
                 ", ".join(exempt_sorted),

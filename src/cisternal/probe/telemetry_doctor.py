@@ -9,13 +9,20 @@ from pathlib import Path
 from typing import Any, Literal
 
 from cisternal.probe.telemetry_env import consumer_telemetry_enabled
+from cisternal.telemetry._legacy_env import LEGACY_TASK_ID_ENV_VARS
+from cisternal.telemetry_setting import discover_all_registrations
 
 CheckStatus = Literal["pass", "warn", "fail"]
 
-_KNOWN_CONSUMERS = ("bathos", "contemplex", "xperiri", "myxcel")
+_GLOBAL_ON_TOKENS = frozenset({"all", "1", "true", "yes", "on"})
 _RUNBOOK_PATH = ".praxia/docs/runbooks/cisternal-telemetry.md"
 _STRICT_ENV_VALUES = frozenset({"1", "true", "yes"})
 _SCHEMA_VERSION = 1
+
+
+def _known_consumers() -> tuple[str, ...]:
+    """Discover registered consumer names from ``cisternal.telemetry_consumers``."""
+    return tuple(sorted(discover_all_registrations()))
 
 
 @dataclass(frozen=True)
@@ -46,9 +53,10 @@ def resolve_doctor_consumer(*, cli_consumer: str | None = None) -> str | None:
     if not raw:
         return None
     name = raw.lower()
-    if name not in _KNOWN_CONSUMERS:
-        known = "|".join(_KNOWN_CONSUMERS)
-        msg = f"unknown consumer {raw!r}; known: {known}"
+    known = _known_consumers()
+    if name not in known:
+        known_display = "|".join(known) if known else "(none registered)"
+        msg = f"unknown consumer {raw!r}; known: {known_display}"
         raise ValueError(msg)
     return name
 
@@ -93,6 +101,7 @@ def _build_telemetry_gate_check(
     consumer_filter: str | None,
 ) -> DoctorCheck:
     """Build telemetry_gate check (any-consumer or scoped)."""
+    known = _known_consumers()
     if consumer_filter is not None:
         enabled = consumer_telemetry_enabled(consumer_filter)
         gate_status: CheckStatus = "pass" if enabled else "warn"
@@ -107,9 +116,17 @@ def _build_telemetry_gate_check(
         gate_status = "warn"
         gate_message = "CISTERNAL_TELEMETRY is unset"
         detail = {"raw": None}
-    elif any(consumer_telemetry_enabled(c) for c in _KNOWN_CONSUMERS):
+    elif known and any(consumer_telemetry_enabled(c) for c in known):
         gate_status = "pass"
         gate_message = "at least one consumer enabled"
+        detail = {"raw": raw_telemetry}
+    elif not known and any(
+        t.strip().lower() in _GLOBAL_ON_TOKENS
+        for t in raw_telemetry.split(",")
+        if t.strip()
+    ):
+        gate_status = "pass"
+        gate_message = "global telemetry enabled (no registered consumers discovered)"
         detail = {"raw": raw_telemetry}
     else:
         gate_status = "warn"
@@ -137,7 +154,7 @@ def build_doctor_report(consumer_filter: str | None = None) -> DoctorReport:
 
     checks.append(_build_telemetry_gate_check(raw_telemetry, consumer_filter))
 
-    for name in _KNOWN_CONSUMERS:
+    for name in _known_consumers():
         enabled = consumer_telemetry_enabled(name)
         checks.append(
             DoctorCheck(
@@ -148,7 +165,7 @@ def build_doctor_report(consumer_filter: str | None = None) -> DoctorReport:
             )
         )
 
-    log_dir = resolve_writer_log_dir()
+    log_dir = resolve_writer_log_dir(consumer=consumer_filter)
     writable = probe_log_dir_writable(log_dir)
     checks.append(
         DoctorCheck(
@@ -159,26 +176,18 @@ def build_doctor_report(consumer_filter: str | None = None) -> DoctorReport:
         )
     )
 
-    myx_job = os.environ.get("MYX_JOB_ID", "").strip()
-    bth_task = os.environ.get("BTH_TASK_ID", "").strip()
-    if myx_job:
-        checks.append(
-            DoctorCheck(
-                id="job_context",
-                status="pass",
-                message=f"task_id: {myx_job} (from MYX_JOB_ID)",
-                detail={"source": "MYX_JOB_ID", "task_id": myx_job},
+    for env_key in ("CISTERNAL_TASK_ID", *LEGACY_TASK_ID_ENV_VARS):
+        task_val = os.environ.get(env_key, "").strip()
+        if task_val:
+            checks.append(
+                DoctorCheck(
+                    id="job_context",
+                    status="pass",
+                    message=f"task_id: {task_val} (from {env_key})",
+                    detail={"source": env_key, "task_id": task_val},
+                )
             )
-        )
-    elif bth_task:
-        checks.append(
-            DoctorCheck(
-                id="job_context",
-                status="pass",
-                message=f"task_id: {bth_task} (from BTH_TASK_ID)",
-                detail={"source": "BTH_TASK_ID", "task_id": bth_task},
-            )
-        )
+            break
 
     endpoint = os.environ.get("CISTERNAL_OTLP_ENDPOINT", "").strip()
     protocol = resolve_otlp_protocol()

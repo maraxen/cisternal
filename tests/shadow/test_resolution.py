@@ -41,8 +41,6 @@ def test_precedence_order_is_defined_once() -> None:
     assert LOG_DIR_ENV_VARS == (
         "CISTERNAL_TELEMETRY_LOG_DIR",
         "CISTERNAL_LOG_DIR",
-        "BTH_LOG_DIR",
-        "CTXP_LOG_DIR",
     )
 
 
@@ -73,18 +71,56 @@ def test_precedence_first_set_var_wins(
         assert resolve_writer_log_dir(**isolated) == reader.path
 
 
-def test_bth_log_dir_is_honoured_by_reader(
+def test_bth_log_dir_is_scoped_to_consumer_registration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated: dict[str, Path]
 ) -> None:
-    """Repro from the bug report: writer used BTH_LOG_DIR, reader ignored it."""
+    """V1: BTH_LOG_DIR applies only when consumer resolves to a matching Registration."""
+    import importlib.metadata as im
+    from cisternal.telemetry_setting import Registration
+
+    class _EP:
+        name = "bathos"
+
+        def load(self) -> Registration:
+            return Registration.from_mapping(
+                {
+                    "plugin": "bathos",
+                    "spans_option": "telemetry_spans",
+                    "shadow_option": "telemetry_shadow",
+                    "defaults": {"spans": False, "shadow": False},
+                    "legacy_log_dir_env_vars": ["BTH_LOG_DIR"],
+                }
+            )
+
+    real_eps = im.entry_points
+    monkeypatch.setattr(
+        im,
+        "entry_points",
+        lambda **kwargs: [_EP()]
+        if kwargs.get("group") == "cisternal.telemetry_consumers"
+        else real_eps(**kwargs),  # type: ignore[arg-type]
+    )
     monkeypatch.setenv("CISTERNAL_TELEMETRY_LOG_DIR", str(tmp_path / "X"))
     monkeypatch.setenv("BTH_LOG_DIR", str(tmp_path / "B"))
-    # CISTERNAL_TELEMETRY_LOG_DIR outranks BTH_LOG_DIR, so both sides pick X.
-    assert resolve_log_dir(cli_arg=None, **isolated).path == (tmp_path / "X").resolve()
-    assert resolve_writer_log_dir(**isolated) == (tmp_path / "X").resolve()
+
+    # CISTERNAL_TELEMETRY_LOG_DIR outranks BTH_LOG_DIR even for consumer="bathos".
+    assert resolve_log_dir(cli_arg=None, consumer="bathos", **isolated).path == (tmp_path / "X").resolve()
+    assert resolve_writer_log_dir(consumer="bathos", **isolated) == (tmp_path / "X").resolve()
     monkeypatch.delenv("CISTERNAL_TELEMETRY_LOG_DIR")
-    assert resolve_log_dir(cli_arg=None, **isolated).path == (tmp_path / "B").resolve()
-    assert resolve_writer_log_dir(**isolated) == (tmp_path / "B").resolve()
+    assert resolve_log_dir(cli_arg=None, consumer="bathos", **isolated).path == (tmp_path / "B").resolve()
+    assert resolve_writer_log_dir(consumer="bathos", **isolated) == (tmp_path / "B").resolve()
+
+    # V1 negative controls: consumer=None or another consumer ignores BTH_LOG_DIR.
+    with pytest.raises(ResolutionError) as exc_none:
+        resolve_log_dir(cli_arg=None, **isolated)
+    assert exc_none.value.exit_code == 3
+    with pytest.raises(ResolutionError) as exc_other:
+        resolve_log_dir(cli_arg=None, consumer="maraxiom", **isolated)
+    assert exc_other.value.exit_code == 3
+
+    # Explicit extra_env_vars also works without global coupling.
+    monkeypatch.setenv("CUSTOM_LOG_DIR", str(tmp_path / "C"))
+    assert resolve_log_dir(cli_arg=None, extra_env_vars=("CUSTOM_LOG_DIR",), **isolated).path == (tmp_path / "C").resolve()
 
 
 @pytest.mark.parametrize("disabled", ["", "   ", "none", "NONE", " None "])

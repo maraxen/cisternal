@@ -50,9 +50,10 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .record import ProvenanceRecord
+from ._wire_compat import pop_legacy_tool_version
 
 if TYPE_CHECKING:
     from .tree_manifest import TreeManifest
@@ -451,8 +452,9 @@ def build_provenance_record(
     sync_state: _SyncState = "verified",
     worktree: str | None = None,
     compute_dirty_content_id_flag: bool = True,
-    myxcel_version: str = "",
+    tool_version: str = "",
     tree_manifest: "TreeManifest | None" = None,
+    **kwargs: Any,
 ) -> tuple[ProvenanceRecord, list[str]]:
     """Compute the provenance record for a local git tree.
 
@@ -471,6 +473,13 @@ def build_provenance_record(
     schema_version 2, so a no-.git reader can verify the tree before trusting
     `git_sha` (spec 260929_sidecar-tree-manifest-verification).
     """
+    legacy_ver = pop_legacy_tool_version(kwargs)
+    if kwargs:
+        raise TypeError(
+            f"build_provenance_record() got unexpected keyword argument(s): {', '.join(sorted(kwargs))}"
+        )
+    effective_version = tool_version or (legacy_ver or "")
+
     warnings: list[str] = []
     computed_at = _now_iso()
 
@@ -487,7 +496,7 @@ def build_provenance_record(
             schema_version=schema_version, provenance_status=status, git_sha=sha, git_branch=branch,
             git_dirty=dirty, dirty_content_id=content_id, capture_stage=capture_stage,
             sync_state=sync_state, computed_at=computed_at, provenance_root=provenance_root,
-            remote=remote, project=project, worktree=worktree, myxcel_version=myxcel_version,
+            remote=remote, project=project, worktree=worktree, tool_version=effective_version,
             tree_manifest=manifest_dict,
         )
 
@@ -526,8 +535,9 @@ async def abuild_provenance_record(
     sync_state: _SyncState = "verified",
     worktree: str | None = None,
     compute_dirty_content_id_flag: bool = True,
-    myxcel_version: str = "",
+    tool_version: str = "",
     tree_manifest: "TreeManifest | None" = None,
+    **kwargs: Any,
 ) -> tuple[ProvenanceRecord, list[str]]:
     """Async twin of `build_provenance_record`. See its docstring.
 
@@ -535,6 +545,13 @@ async def abuild_provenance_record(
     provenance_status is "git", sets schema_version=2 and includes the manifest
     in the record.
     """
+    legacy_ver = pop_legacy_tool_version(kwargs)
+    if kwargs:
+        raise TypeError(
+            f"abuild_provenance_record() got unexpected keyword argument(s): {', '.join(sorted(kwargs))}"
+        )
+    effective_version = tool_version or (legacy_ver or "")
+
     warnings: list[str] = []
     computed_at = _now_iso()
 
@@ -551,7 +568,7 @@ async def abuild_provenance_record(
             schema_version=schema_version, provenance_status=status, git_sha=sha, git_branch=branch,
             git_dirty=dirty, dirty_content_id=content_id, capture_stage=capture_stage,
             sync_state=sync_state, computed_at=computed_at, provenance_root=provenance_root,
-            remote=remote, project=project, worktree=worktree, myxcel_version=myxcel_version,
+            remote=remote, project=project, worktree=worktree, tool_version=effective_version,
             tree_manifest=manifest_dict,
         )
 

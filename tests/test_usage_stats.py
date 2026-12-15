@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from cisternal.usage.usage import (
     check_paired_controls,
     compute_usage_summary,
@@ -75,13 +77,57 @@ class TestPairedSyntheticControls:
         assert "praxia/status" in summary.tools
         assert summary.tools["praxia/status"].total_calls == 1
 
-        assert check_paired_controls(summary) is True
+        assert check_paired_controls(
+            summary,
+            planted_tool="bathos/run_sql",
+            uncalled_tool="bathos/planted_uncalled",
+        ) is True
 
 
 class TestGoldenRedactedFixture:
     """Test parsing over realistic golden_redacted.jsonl transcript."""
 
-    def test_golden_redacted_transcript(self) -> None:
+    def test_golden_redacted_transcript(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import importlib.metadata as im
+        from cisternal.telemetry_setting import (
+            CONSUMERS_ENTRY_POINT_GROUP,
+            Registration,
+            VerbSpec,
+        )
+
+        class _EP:
+            name = "bathos"
+
+            def load(self) -> Registration:
+                return Registration.from_mapping(
+                    {
+                        "plugin": "bathos",
+                        "spans_option": "telemetry_spans",
+                        "shadow_option": "telemetry_shadow",
+                        "defaults": {"spans": False, "shadow": False},
+                        "cli_verbs": [
+                            VerbSpec(
+                                binary="bth",
+                                subcommands={
+                                    "sql": "bathos/run_sql",
+                                    "show": "bathos/get_run",
+                                    "validate-sidecar": "bathos/validate_sidecar",
+                                },
+                                exclude=("run",),
+                            ),
+                        ],
+                    }
+                )
+
+        real_eps = im.entry_points
+        monkeypatch.setattr(
+            im,
+            "entry_points",
+            lambda **kwargs: [_EP()]
+            if kwargs.get("group") == CONSUMERS_ENTRY_POINT_GROUP
+            else real_eps(**kwargs),  # type: ignore[arg-type]
+        )
+
         fixture_path = (
             Path(__file__).parent / "fixtures" / "transcripts" / "golden_redacted.jsonl"
         )

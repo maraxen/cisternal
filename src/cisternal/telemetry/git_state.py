@@ -71,13 +71,10 @@ class GitState:
     was skipped/failed."""
 
     provenance_source: str = "git"
-    """"git" | "nogit" | "unavailable" -- mirrors myxcel's provenance_status
-    enum so consumers reconciling channels (see bathos.git) can compare like
-    for like."""
+    """"git" | "nogit" | "unavailable" provenance status literal."""
 
     toplevel: str | None = None
-    """`git rev-parse --show-toplevel`. Needed by consumers (e.g. bathos) that
-    reconcile this against a channel's claimed root; None on any sentinel."""
+    """``git rev-parse --show-toplevel`` for channel-root reconciliation; None on any sentinel."""
 
 
 _NOGIT = GitState(hash="nogit", branch="nogit", dirty=False, provenance_source="nogit")

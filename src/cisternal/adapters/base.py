@@ -21,7 +21,6 @@ propagates normally.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-import importlib
 import logging
 import json
 import re
@@ -363,8 +362,8 @@ class AdapterBase(ABC):
         )
 
 
-class BathosAdapter(AdapterBase):
-    """Adapter for bathos v3 middleware.
+class DictEnvelopeAdapter(AdapterBase):
+    """Adapter for v3 middleware expecting dict envelopes.
 
     Event names (spec §4.2): mcp.call_start, mcp.call_end, mcp.tool_error.
     Response shape: dict envelope with ok/error_code/error/resolution_hint.
@@ -403,7 +402,7 @@ class BathosAdapter(AdapterBase):
         }
 
     def normalize_error(self, raw_err: Any) -> NormalizedError:
-        """Normalize Bathos error envelope (reads ok, error_code, error, resolution_hint)."""
+        """Normalize dict error envelope (reads ok, error_code, error, resolution_hint)."""
         if isinstance(raw_err, NormalizedError):
             return raw_err
         if isinstance(raw_err, BaseException):
@@ -458,7 +457,7 @@ class PassthroughAdapter(AdapterBase):
     Response shape: pure passthrough. ``shape_ok`` returns whatever
     ``call_next`` produced completely unmodified -- critical against a real
     FastMCP server, where that value is a ``fastmcp.tools.tool.ToolResult``
-    (never a ``dict``). Reshaping or discarding it -- as ``BathosAdapter``'s
+    (never a ``dict``). Reshaping or discarding it -- as ``DictEnvelopeAdapter``'s
     ``isinstance(result, dict)`` check does -- silently breaks every real
     tool call, since FastMCP's own mixins call ``.to_mcp_result()`` on
     whatever this adapter returns.
@@ -501,11 +500,11 @@ class PassthroughAdapter(AdapterBase):
         return super().normalize_error(raw_err)
 
 
-class ContemplexAdapter(AdapterBase):
-    """Adapter for contemplex v2 decorator (sync).
+class PassthroughEnvelopeAdapter(AdapterBase):
+    """Adapter for sync v2 decorators returning native objects or dict error envelopes.
 
     Event names (spec §4.2): mcp.call_start, mcp.call_end, mcp.tool_error.
-    Response shape: passthrough for success; err_envelope for error.
+    Response shape: passthrough for success; structured ``ok=False`` dict for error.
     """
 
     ALLOWED_NAMES = frozenset({"mcp.call_start", "mcp.call_end", "mcp.tool_error"})
@@ -515,21 +514,15 @@ class ContemplexAdapter(AdapterBase):
         return result
 
     def shape_error(self, tool_name: str, exc: BaseException, **fields: Any) -> Any:
-        """Shape error: use contemplex err_envelope if available, else fallback.
-
-        Tries to import contemplex.errors; if unavailable, returns basic dict.
-        """
-        try:
-            contemplex_errors = importlib.import_module("contemplex.errors")
-        except ImportError:
-            # Fallback if contemplex is not available
-            return {"ok": False, "error_code": "INTERNAL", "error": str(exc)}
-        return contemplex_errors.err_envelope(
-            contemplex_errors.ErrorCode.INTERNAL, f"{type(exc).__name__}: {exc}"
-        )
+        """Shape error: standard structured error envelope."""
+        return {
+            "ok": False,
+            "error_code": "INTERNAL",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
 
     def normalize_error(self, raw_err: Any) -> NormalizedError:
-        """Normalize Contemplex tool response or err_envelope structure."""
+        """Normalize structured response or error envelope."""
         if isinstance(raw_err, NormalizedError):
             return raw_err
         if isinstance(raw_err, BaseException):
@@ -564,11 +557,11 @@ class ContemplexAdapter(AdapterBase):
         return super().normalize_error(raw_err)
 
 
-class XpeririAdapter(AdapterBase):
-    """Adapter for xperiri v2 decorator (sync, JSON-string MCP returns).
+class JsonStringEnvelopeAdapter(AdapterBase):
+    """Adapter for sync v2 decorators using JSON-string MCP returns.
 
     Event names (spec §4.2): mcp.call_start, mcp.call_end, mcp.tool_error.
-    Response shape: JSON string for success and error (xperiri MCP tools return str).
+    Response shape: JSON string for success and error.
     """
 
     ALLOWED_NAMES = frozenset({"mcp.call_start", "mcp.call_end", "mcp.tool_error"})
@@ -580,7 +573,7 @@ class XpeririAdapter(AdapterBase):
         return json.dumps(result, sort_keys=True)
 
     def shape_error(self, tool_name: str, exc: BaseException, **fields: Any) -> Any:
-        """Shape error: JSON string envelope matching xperiri error returns."""
+        """Shape error: JSON string envelope."""
         payload: dict[str, Any] = {"ok": False, "error": str(exc)}
         payload.update(fields)
         return json.dumps(payload, sort_keys=True)
@@ -608,7 +601,7 @@ class XpeririAdapter(AdapterBase):
         return super().normalize_error(data)
 
     def normalize_error(self, raw_err: Any) -> NormalizedError:
-        """Normalize Xperiri JSON-string or dict return into NormalizedError."""
+        """Normalize JSON-string or dict return into NormalizedError."""
         if isinstance(raw_err, NormalizedError):
             return raw_err
         if isinstance(raw_err, BaseException):
@@ -639,27 +632,30 @@ class XpeririAdapter(AdapterBase):
         return super().normalize_error(raw_err)
 
 
-class MyxcelAdapter(AdapterBase):
-    """Adapter for myxcel v2 decorator (async MCP tools, dict returns).
+class ErrorMessageEnvelopeAdapter(AdapterBase):
+    """Adapter for async MCP tools returning dict/list payloads and {error, message} faults.
 
     Event names (spec §4.2): mcp.call_start, mcp.call_end, mcp.tool_error.
-    Response shape: dict passthrough; errors use {error, message} per myxcel.mcp_server._tool_error.
+    Response shape: dict/list passthrough; errors use ``{error, message}``.
     """
 
     ALLOWED_NAMES = frozenset({"mcp.call_start", "mcp.call_end", "mcp.tool_error"})
 
+    def __init__(self, *, default_error_code: str = "TOOL_ERROR") -> None:
+        self._default_error_code = default_error_code
+
     def shape_ok(self, tool_name: str, result: Any) -> Any:
-        """Shape success: passthrough dict/list results (myxcel in-band errors included)."""
+        """Shape success: passthrough dict/list results."""
         if isinstance(result, (dict, list)):
             return result
         return {"result": result}
 
     def shape_error(self, tool_name: str, exc: BaseException, **fields: Any) -> Any:
-        """Shape error: myxcel _tool_error envelope."""
+        """Shape error: standard ``{error, message}`` envelope."""
         return {"error": type(exc).__name__, "message": str(exc)}
 
     def normalize_error(self, raw_err: Any) -> NormalizedError:
-        """Normalize Myxcel in-band error dict or tool error."""
+        """Normalize ``{error, message}`` dict or tool error."""
         if isinstance(raw_err, NormalizedError):
             return raw_err
         if isinstance(raw_err, BaseException):
@@ -679,7 +675,7 @@ class MyxcelAdapter(AdapterBase):
             has_non_empty_error = isinstance(err_field, str) and bool(err_field)
 
             if (has_non_empty_error and ok_val is not True) or ok_val is False:
-                code = str(raw_err.get("error_code") or "MYXCEL_ERROR")
+                code = str(raw_err.get("error_code") or self._default_error_code)
                 msg = str(raw_err.get("message") or err_field or "")
                 hint = raw_err.get("resolution_hint") or None
                 return NormalizedError(
@@ -701,3 +697,12 @@ class MyxcelAdapter(AdapterBase):
             error_message="",
             resolution_hint=None,
         )
+
+
+def __getattr__(name: str) -> Any:
+    """Delegate deprecated v0.1.x adapter class aliases to ``_legacy_aliases``."""
+    from cisternal.adapters import _legacy_aliases
+
+    if name in _legacy_aliases.__all__:
+        return getattr(_legacy_aliases, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

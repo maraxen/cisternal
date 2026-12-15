@@ -42,27 +42,71 @@ def _check(report, check_id: str):
     raise AssertionError(f"missing check {check_id!r}")
 
 
+def _install_sample_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register sample consumers via entry points for doctor consumer-matrix tests."""
+    import importlib.metadata as im
+    from cisternal.telemetry_setting import CONSUMERS_ENTRY_POINT_GROUP, Registration
+
+    sample = {
+        "bathos": ("bathos", ("BTH_LOG_DIR",)),
+        "contemplex": ("contemplex", ("CTXP_LOG_DIR",)),
+        "xperiri": ("xperiri", ()),
+        "myxcel": ("myxcel", ()),
+    }
+
+    class _EP:
+        def __init__(self, name: str, plugin: str, legacy_vars: tuple[str, ...]) -> None:
+            self.name = name
+            self._reg = Registration.from_mapping(
+                {
+                    "plugin": plugin,
+                    "spans_option": "telemetry_spans",
+                    "shadow_option": "telemetry_shadow",
+                    "defaults": {"spans": False, "shadow": False},
+                    "legacy_log_dir_env_vars": legacy_vars,
+                }
+            )
+
+        def load(self) -> Registration:
+            return self._reg
+
+    real_eps = im.entry_points
+    monkeypatch.setattr(
+        im,
+        "entry_points",
+        lambda **kwargs: [
+            _EP(name, plugin, legacy) for name, (plugin, legacy) in sample.items()
+        ]
+        if kwargs.get("group") == CONSUMERS_ENTRY_POINT_GROUP
+        else real_eps(**kwargs),  # type: ignore[arg-type]
+    )
+
+
 def test_resolve_log_dir_from_env_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
-    """AC-M10.1-2: env precedence matches init_pipeline contract."""
+    """AC-M10.1-2: canonical + consumer-scoped env precedence matches init_pipeline contract."""
+    _install_sample_registrations(monkeypatch)
     monkeypatch.delenv("CISTERNAL_LOG_DIR", raising=False)
     monkeypatch.delenv("BTH_LOG_DIR", raising=False)
     monkeypatch.delenv("CTXP_LOG_DIR", raising=False)
-    default = resolve_log_dir_from_env()
+    default = resolve_log_dir_from_env(consumer="contemplex")
     assert default.name == "logs"
     assert default.parent.name == ".cisternal"
 
     monkeypatch.setenv("CTXP_LOG_DIR", "/ctxp/logs")
-    assert resolve_log_dir_from_env() == Path("/ctxp/logs")
+    assert resolve_log_dir_from_env(consumer="contemplex") == Path("/ctxp/logs")
+    # Unscoped caller ignores consumer-specific legacy vars
+    assert resolve_log_dir_from_env() == default
 
     monkeypatch.setenv("BTH_LOG_DIR", "/bth/logs")
-    assert resolve_log_dir_from_env() == Path("/bth/logs")
+    assert resolve_log_dir_from_env(consumer="bathos") == Path("/bth/logs")
 
     monkeypatch.setenv("CISTERNAL_LOG_DIR", "/cisternal/logs")
-    assert resolve_log_dir_from_env() == Path("/cisternal/logs")
+    assert resolve_log_dir_from_env(consumer="bathos") == Path("/cisternal/logs")
 
 
 def test_doctor_consumer_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     """AC-M10.1-1: per-consumer enabled state from CISTERNAL_TELEMETRY."""
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_TELEMETRY", "contemplex")
     report = format_doctor_report()
     assert "raw: contemplex" in report
@@ -71,6 +115,7 @@ def test_doctor_consumer_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_doctor_all_consumers_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_TELEMETRY", "all")
     report = format_doctor_report()
     for consumer in ("bathos", "contemplex", "xperiri", "myxcel"):
@@ -120,6 +165,7 @@ def test_doctor_cli_invocation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """AC-M10.1-0: cyclopts entry runs and prints report."""
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_TELEMETRY", "bathos")
     from cisternal.cli import app
 
@@ -214,6 +260,7 @@ def test_resolve_doctor_strict_mode_from_env(
 
 def test_format_doctor_json_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     """AC-M10.2-1: JSON schema fields."""
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_TELEMETRY", "bathos")
     report = build_doctor_report()
     payload = json.loads(format_doctor_json(report, strict=False))
@@ -298,6 +345,7 @@ def test_resolve_doctor_consumer_cli_overrides_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AC-M10.4: CLI --consumer wins over CISTERNAL_DOCTOR_CONSUMER."""
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_DOCTOR_CONSUMER", "bathos")
     assert resolve_doctor_consumer(cli_consumer="contemplex") == "contemplex"
 
@@ -305,6 +353,7 @@ def test_resolve_doctor_consumer_cli_overrides_env(
 def test_resolve_doctor_consumer_from_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_DOCTOR_CONSUMER", "Xperiri")
     assert resolve_doctor_consumer(cli_consumer=None) == "xperiri"
 
@@ -394,6 +443,7 @@ def test_doctor_cli_consumer_strict_contemplex_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AC-M10.4: cutover gate scoped to one consumer."""
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_TELEMETRY", "bathos")
     from cisternal.cli import app
 
@@ -405,6 +455,7 @@ def test_doctor_cli_consumer_strict_contemplex_only(
 def test_doctor_cli_consumer_strict_pass_when_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _install_sample_registrations(monkeypatch)
     monkeypatch.setenv("CISTERNAL_TELEMETRY", "contemplex")
     from cisternal.cli import app
 

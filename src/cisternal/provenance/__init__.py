@@ -52,6 +52,7 @@ from .durable import (
 from .record import (
     MAX_KNOWN_SCHEMA_VERSION,
     PROVENANCE_FILENAME,
+    PROVENANCE_FILENAMES,
     ProvenanceRecord,
     from_env,
     read_sidecar,
@@ -80,6 +81,7 @@ __all__ = [
     "ImportReport",
     "MAX_KNOWN_SCHEMA_VERSION",
     "PROVENANCE_FILENAME",
+    "PROVENANCE_FILENAMES",
     "PinResult",
     "ProvenanceRecord",
     "SNAPSHOT_FULL",

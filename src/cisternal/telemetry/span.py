@@ -111,21 +111,28 @@ def job_span(name: str, **fields: Any) -> Iterator[None]:
     """
     import os
 
+    from ._legacy_env import LEGACY_RUN_UUID_ENV_VARS, LEGACY_TASK_ID_ENV_VARS
     from .context import run_uuid_var, task_id_var
 
     span_fields = dict(fields)
     tokens: list[tuple[Any, Any]] = []
 
-    task_id = span_fields.get("task_id") or os.environ.get("MYX_JOB_ID") or os.environ.get(
-        "BTH_TASK_ID"
-    )
+    task_id = span_fields.get("task_id") or os.environ.get("CISTERNAL_TASK_ID")
+    if not task_id:
+        for env_key in LEGACY_TASK_ID_ENV_VARS:
+            task_id = os.environ.get(env_key)
+            if task_id:
+                break
     if task_id:
         span_fields.setdefault("task_id", task_id)
         tokens.append((task_id_var, task_id_var.set(str(task_id))))
 
-    run_uuid = span_fields.get("run_uuid") or os.environ.get("MYX_RUN_UUID") or os.environ.get(
-        "BTH_RUN_UUID"
-    )
+    run_uuid = span_fields.get("run_uuid") or os.environ.get("CISTERNAL_RUN_UUID")
+    if not run_uuid:
+        for env_key in LEGACY_RUN_UUID_ENV_VARS:
+            run_uuid = os.environ.get(env_key)
+            if run_uuid:
+                break
     if run_uuid:
         span_fields.setdefault("run_uuid", run_uuid)
         tokens.append((run_uuid_var, run_uuid_var.set(str(run_uuid))))

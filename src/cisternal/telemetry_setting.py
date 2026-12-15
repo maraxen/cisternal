@@ -46,10 +46,10 @@ import re
 import sys
 import tempfile
 import tomllib
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 __all__ = [
     "BEHAVIOURS",
@@ -59,9 +59,11 @@ __all__ = [
     "SetResult",
     "TelemetryDecision",
     "TelemetrySettingError",
+    "VerbSpec",
     "behaviour_env_var",
     "claude_settings_path",
     "consumer_records_dir",
+    "discover_all_registrations",
     "discover_registration",
     "set_machine_value",
     "set_telemetry_setting",
@@ -74,6 +76,12 @@ CONSUMER_ENV_VAR = "CISTERNAL_TELEMETRY"
 CONSUMERS_ENTRY_POINT_GROUP = "cisternal.telemetry_consumers"
 PLUGIN_OPTION_VALUES: tuple[str, ...] = ("inherit", "on", "off")
 
+ErrorEnvelopeKind = Literal["ok_false", "ok_or_error_code", "error_and_message"]
+TelemetrySurface = Literal["v3_middleware", "v2_decorator"]
+
+_VALID_ENVELOPE_KINDS = frozenset({"ok_false", "ok_or_error_code", "error_and_message"})
+_VALID_SURFACES = frozenset({"v3_middleware", "v2_decorator"})
+
 _ON_TOKENS = frozenset({"all", "1", "true", "yes", "on"})
 _OFF_TOKENS = frozenset({"off", "none", "0", "false", "no"})
 _BOOL_ON = frozenset({"true", "on", "1", "yes"})
@@ -85,6 +93,82 @@ class TelemetrySettingError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class VerbSpec:
+    """Declaration for a CLI binary and its mapped subcommands (stdlib-only)."""
+
+    binary: str
+    subcommands: dict[str, str] = field(default_factory=dict)
+    tool_family: str = ""
+    global_flags_with_value: tuple[str, ...] = ()
+    global_flags: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+
+def _str_tuple(raw: object, key: str) -> tuple[str, ...]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        msg = f"telemetry registration '{key}' must be a sequence of strings, got {raw!r}"
+        raise TelemetrySettingError(msg)
+    out: list[str] = []
+    for item in raw:
+        out.append(_non_empty_str(item, key))
+    return tuple(out)
+
+
+def _parse_verb_spec(item: object) -> VerbSpec:
+    if isinstance(item, VerbSpec):
+        return item
+    # Tolerate VerbSpec instances created before an importlib/sys.modules reload.
+    if hasattr(item, "binary") and hasattr(item, "subcommands") and not isinstance(item, Mapping):
+        return VerbSpec(
+            binary=_non_empty_str(getattr(item, "binary"), "cli_verbs.binary"),
+            subcommands={str(k): str(v) for k, v in dict(getattr(item, "subcommands")).items()},
+            tool_family=str(getattr(item, "tool_family", "")),
+            global_flags_with_value=_str_tuple(
+                getattr(item, "global_flags_with_value", ()),
+                "cli_verbs.global_flags_with_value",
+            ),
+            global_flags=_str_tuple(
+                getattr(item, "global_flags", ()),
+                "cli_verbs.global_flags",
+            ),
+            exclude=_str_tuple(
+                getattr(item, "exclude", ()),
+                "cli_verbs.exclude",
+            ),
+        )
+    if not isinstance(item, Mapping):
+        msg = f"telemetry registration cli_verbs entry must be VerbSpec or mapping, got {item!r}"
+        raise TelemetrySettingError(msg)
+    binary = _non_empty_str(item.get("binary"), "cli_verbs.binary")
+    raw_sub = item.get("subcommands", {})
+    if not isinstance(raw_sub, Mapping):
+        msg = f"telemetry registration cli_verbs.subcommands must be a mapping, got {raw_sub!r}"
+        raise TelemetrySettingError(msg)
+    subcommands = {str(k): str(v) for k, v in raw_sub.items()}
+    tool_family_raw = item.get("tool_family", "")
+    if tool_family_raw is None:
+        tool_family = ""
+    elif isinstance(tool_family_raw, str):
+        tool_family = tool_family_raw
+    else:
+        msg = f"telemetry registration cli_verbs.tool_family must be a str, got {tool_family_raw!r}"
+        raise TelemetrySettingError(msg)
+    g_with_val = _str_tuple(
+        item.get("global_flags_with_value", ()), "cli_verbs.global_flags_with_value"
+    )
+    g_flags = _str_tuple(item.get("global_flags", ()), "cli_verbs.global_flags")
+    exclude = _str_tuple(item.get("exclude", ()), "cli_verbs.exclude")
+    return VerbSpec(
+        binary=binary,
+        subcommands=subcommands,
+        tool_family=tool_family,
+        global_flags_with_value=g_with_val,
+        global_flags=g_flags,
+        exclude=exclude,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class Registration:
     """What a consumer tells the resolver about itself (plain data; see ``from_mapping``)."""
 
@@ -92,10 +176,14 @@ class Registration:
     spans_option: str
     shadow_option: str
     defaults: tuple[tuple[str, bool], ...]
+    legacy_log_dir_env_vars: tuple[str, ...] = ()
+    error_envelope_kind: ErrorEnvelopeKind = "ok_false"
+    surface: TelemetrySurface = "v3_middleware"
+    cli_verbs: tuple[VerbSpec, ...] = ()
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> Registration:
-        """Validate ``{plugin, spans_option, shadow_option, defaults: {spans, shadow}}``."""
+        """Validate consumer registration mapping (required 4 keys + optional §3.1 #3 fields)."""
         try:
             plugin = _non_empty_str(data["plugin"], "plugin")
             spans_option = _non_empty_str(data["spans_option"], "spans_option")
@@ -114,7 +202,44 @@ class Registration:
                 msg = f"telemetry registration defaults.{behaviour} must be a bool, got {value!r}"
                 raise TelemetrySettingError(msg)
             defaults.append((behaviour, value))
-        return cls(plugin, spans_option, shadow_option, tuple(defaults))
+
+        legacy_raw = data.get("legacy_log_dir_env_vars", ())
+        legacy_env = _str_tuple(legacy_raw, "legacy_log_dir_env_vars")
+
+        env_kind_raw = data.get("error_envelope_kind", "ok_false")
+        if not isinstance(env_kind_raw, str) or env_kind_raw not in _VALID_ENVELOPE_KINDS:
+            msg = (
+                f"telemetry registration 'error_envelope_kind' must be one of "
+                f"{sorted(_VALID_ENVELOPE_KINDS)}, got {env_kind_raw!r}"
+            )
+            raise TelemetrySettingError(msg)
+        env_kind = cast(ErrorEnvelopeKind, env_kind_raw)
+
+        surface_raw = data.get("surface", "v3_middleware")
+        if not isinstance(surface_raw, str) or surface_raw not in _VALID_SURFACES:
+            msg = (
+                f"telemetry registration 'surface' must be one of "
+                f"{sorted(_VALID_SURFACES)}, got {surface_raw!r}"
+            )
+            raise TelemetrySettingError(msg)
+        surface = cast(TelemetrySurface, surface_raw)
+
+        raw_verbs = data.get("cli_verbs", ())
+        if isinstance(raw_verbs, (str, bytes)) or not isinstance(raw_verbs, Sequence):
+            msg = f"telemetry registration 'cli_verbs' must be a sequence, got {raw_verbs!r}"
+            raise TelemetrySettingError(msg)
+        cli_verbs = tuple(_parse_verb_spec(item) for item in raw_verbs)
+
+        return cls(
+            plugin=plugin,
+            spans_option=spans_option,
+            shadow_option=shadow_option,
+            defaults=tuple(defaults),
+            legacy_log_dir_env_vars=legacy_env,
+            error_envelope_kind=env_kind,
+            surface=surface,
+            cli_verbs=cli_verbs,
+        )
 
     def default_for(self, behaviour: str) -> bool:
         return dict(self.defaults).get(behaviour, False)
@@ -400,6 +525,41 @@ def _plugin_option(
 # ---------------------------------------------------------------------------
 
 
+def _load_entry_registration(entry: Any) -> Registration | None:
+    try:
+        loaded = entry.load()
+        if isinstance(loaded, Registration):
+            return loaded
+        if isinstance(loaded, Mapping):
+            return Registration.from_mapping(loaded)
+        # Tolerate Registration instances created before an importlib/sys.modules reload,
+        # routing back through from_mapping so every field stays validated.
+        if (
+            hasattr(loaded, "plugin")
+            and hasattr(loaded, "spans_option")
+            and hasattr(loaded, "shadow_option")
+            and hasattr(loaded, "defaults")
+        ):
+            raw_defaults = getattr(loaded, "defaults")
+            defaults_map = dict(raw_defaults) if not isinstance(raw_defaults, Mapping) else raw_defaults
+            return Registration.from_mapping(
+                {
+                    "plugin": getattr(loaded, "plugin"),
+                    "spans_option": getattr(loaded, "spans_option"),
+                    "shadow_option": getattr(loaded, "shadow_option"),
+                    "defaults": defaults_map,
+                    "legacy_log_dir_env_vars": getattr(loaded, "legacy_log_dir_env_vars", ()),
+                    "error_envelope_kind": getattr(loaded, "error_envelope_kind", "ok_false"),
+                    "surface": getattr(loaded, "surface", "v3_middleware"),
+                    "cli_verbs": getattr(loaded, "cli_verbs", ()),
+                }
+            )
+        _notice(f"entry point {entry.name!r} in {CONSUMERS_ENTRY_POINT_GROUP} is not a mapping; ignored")
+    except Exception as exc:
+        _notice(f"entry point {entry.name!r} in {CONSUMERS_ENTRY_POINT_GROUP} failed to load ({exc}); ignored")
+    return None
+
+
 def discover_registration(consumer: str) -> Registration | None:
     """The registration an installed package declared for ``consumer`` through the entry-point group.
 
@@ -411,17 +571,20 @@ def discover_registration(consumer: str) -> Registration | None:
     for entry in entry_points(group=CONSUMERS_ENTRY_POINT_GROUP):
         if entry.name != consumer:
             continue
-        try:
-            loaded = entry.load()
-            if isinstance(loaded, Registration):
-                return loaded
-            if isinstance(loaded, Mapping):
-                return Registration.from_mapping(loaded)
-            _notice(f"entry point {entry.name!r} in {CONSUMERS_ENTRY_POINT_GROUP} is not a mapping; ignored")
-        except Exception as exc:
-            _notice(f"entry point {entry.name!r} in {CONSUMERS_ENTRY_POINT_GROUP} failed to load ({exc}); ignored")
-        return None
+        return _load_entry_registration(entry)
     return None
+
+
+def discover_all_registrations() -> dict[str, Registration]:
+    """Return all valid consumer registrations discovered via ``cisternal.telemetry_consumers``."""
+    from importlib.metadata import entry_points
+
+    out: dict[str, Registration] = {}
+    for entry in entry_points(group=CONSUMERS_ENTRY_POINT_GROUP):
+        reg = _load_entry_registration(entry)
+        if reg is not None and entry.name not in out:
+            out[entry.name] = reg
+    return out
 
 
 # ---------------------------------------------------------------------------

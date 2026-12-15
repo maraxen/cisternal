@@ -18,23 +18,12 @@ import shlex
 import subprocess
 from typing import Any, Literal
 
+from cisternal.telemetry_setting import VerbSpec
+
 _log = logging.getLogger(__name__)
 
 ToolKey = str
 SessionType = Literal["main_interactive", "subagent_headless"]
-
-
-@dataclass(frozen=True, slots=True)
-class VerbSpec:
-    """Declaration for a CLI binary and its mapped subcommands."""
-
-    binary: str
-    subcommands: dict[str, str] = field(default_factory=dict)
-    tool_family: str = ""
-    global_flags_with_value: tuple[str, ...] = ()
-    global_flags: tuple[str, ...] = ()
-    exclude: tuple[str, ...] = ()
-
 
 VerbTable = Mapping[str, VerbSpec | Mapping[str, Any]]
 

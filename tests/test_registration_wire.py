@@ -778,3 +778,47 @@ class TestWirePrePassWithoutContracts:
         with pytest.raises(CisternalWireError, match="nope"):
             wire(server, None, cli_contracts={"nope": CliContract()})
         assert await _tool_names(server) == []
+
+
+class TestWireExclude:
+    """wire(..., exclude=...) filters MCP tools and CLI commands before validation."""
+
+    @pytest.mark.asyncio
+    async def test_exclude_filters_mcp_and_cli_and_skips_excluded_expected(self):
+        @tool(name="keep_me")
+        def keep_me() -> dict:
+            return {}
+
+        @tool(name="skip_me")
+        def skip_me() -> dict:
+            return {}
+
+        server = fastmcp.FastMCP("t-exclude")
+        app = App(name="demo")
+        wired = wire(
+            server,
+            app,
+            expected=["keep_me"],
+            exclude=("skip_me",),
+        )
+        assert wired.mcp_tools == ["keep_me"]
+        assert wired.cli_commands == ["keep_me"]
+        assert await _tool_names(server) == ["keep_me"]
+        assert "keep_me" in app
+        assert "skip_me" not in app
+
+    @pytest.mark.asyncio
+    async def test_exclude_removes_tool_from_expected_check(self):
+        @tool(name="skip_me")
+        def skip_me() -> dict:
+            return {}
+
+        server = fastmcp.FastMCP("t-exclude-expected")
+        with pytest.raises(CisternalWireError) as exc_info:
+            wire(server, expected=["skip_me"], exclude=["skip_me"])
+        assert exc_info.value.missing == ["skip_me"]
+
+    def test_exclude_rejects_bare_string(self):
+        server = fastmcp.FastMCP("t-exclude-str")
+        with pytest.raises(TypeError, match="exclude"):
+            wire(server, exclude="skip_me")

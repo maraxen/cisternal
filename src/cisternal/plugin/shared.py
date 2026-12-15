@@ -345,14 +345,14 @@ MARKETPLACE_README_TEMPLATE = """\
 # Cisternal Local Plugin Marketplace
 
 This is a shared Claude Code marketplace for locally built plugins from the
-cisternal tool family (praxia, myxcel, bathos, and related tools).
+cisternal tool family (praxia and related tools).
 
 ## Installing a Tool's Plugin
 
 From any tool that mounts cisternal's plugin sub-app (no repo checkout needed):
 
 ```
-<tool> plugin install claude      # e.g. bth plugin install claude
+<tool> plugin install claude
 <tool> plugin update claude
 ```
 
