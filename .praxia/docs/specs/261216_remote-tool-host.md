@@ -4,6 +4,7 @@ description: One gateway on titanix, under its own unix account, serves an allow
 status: draft
 date: '261216'
 task_id: 261216_remote-tool-host
+artifact_url: https://claude.ai/artifact/RFBdUCZumDuW7r19JdrX1Q
 ---
 
 # Spec: shared remote tool host on titanix
