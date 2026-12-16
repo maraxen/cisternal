@@ -5,6 +5,16 @@ All notable changes to cisternal are recorded here. The project is beta: the pub
 but may still change before `1.0`. Entries are written per change and grouped under the release
 that ships them; unreleased work sits under "Unreleased".
 
+## 0.1.17 (2026-12-16)
+
+### Changed
+
+- **Ruling page renders through doquet (`ruling.v1`).** `render(packet, "page")` now returns `doquet.standalone_page(to_ruling_v1(packet))`; new runtime dependency `doquet>=0.1,<0.2`. The page no longer exposes `is_probe` or `subject_key` (blind leak). The epistemic mode is derived per packet: all items with a `show.triage_meta` object → triage, none → blind, mixed → refused (`mixed_epistemic_mode`). `cisternal shadow page`/`sheet` exit 2 on a refused packet. The offline sheet is unchanged. PR #101.
+
+### Fixed
+
+- **Owner skips import as `deferred`, not refused.** `ImportReport` gains `deferred`; a skipped card stays open and no longer makes `cisternal shadow import-labels` exit 1. PR #103.
+
 ## 0.1.16 (2026-12-15)
 
 ### Added
