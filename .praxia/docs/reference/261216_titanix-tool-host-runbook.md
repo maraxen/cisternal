@@ -103,12 +103,29 @@ export PATH="$HOME/.local/bin:$PATH"                                   # or open
 uv --version                                                           # Expect: a version line
 ```
 
-Install the tools at pinned versions. The gateway needs its extra, which pins the fastmcp and mcp
-versions it was checked against (`cisternal[gateway]`):
+Install cisternal from PyPI at a pinned version. The gateway needs its extra, which pins the fastmcp
+and mcp versions it was checked against (`cisternal[gateway]`):
 
 ```bash
 uv tool install --python 3.13 "cisternal[gateway]==<PINNED_VERSION>"
-uv tool install "myxcel==<PINNED_VERSION_0_4_0_OR_LATER>"
+```
+
+myxcel is a private repository and is **not on PyPI**. Never install it by name: anyone could publish
+a package called `myxcel`. Build the wheel from the release tag on your own machine, where you already
+have access to the repository, so this account needs no GitHub credential:
+
+```bash
+# on your own machine
+git clone --depth 1 --branch v<MYXCEL_VERSION> git@github.com:maraxen/myxcel.git myxcel-release
+uv build --wheel --out-dir myxcel-wheel myxcel-release
+sha256sum myxcel-wheel/*.whl                              # keep this value
+scp myxcel-wheel/*.whl titanix:/tmp/
+```
+
+```bash
+# on titanix, in the praxia-tools account
+sha256sum /tmp/myxcel-<MYXCEL_VERSION>-py3-none-any.whl   # Expect: the same value
+uv tool install --python 3.13 /tmp/myxcel-<MYXCEL_VERSION>-py3-none-any.whl
 ```
 
 Check them:
