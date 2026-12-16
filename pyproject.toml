@@ -57,6 +57,7 @@ dev = [
 [project.scripts]
 cisternal = "cisternal.cli:app"
 cisternal-hook = "cisternal.usage.cli_hook:main"
+cisternal-gateway = "cisternal.gateway.server:cli"
 
 [project.entry-points."cisternal.emitters"]
 antigravity = "cisternal.export.registry:antigravity_factory"
