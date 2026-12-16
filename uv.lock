@@ -221,6 +221,7 @@ dependencies = [
     { name = "cisternal-core" },
     { name = "cyclopts" },
     { name = "fastmcp" },
+    { name = "joserfc" },
     { name = "opentelemetry-api" },
     { name = "pyyaml" },
 ]
@@ -252,6 +253,7 @@ requires-dist = [
     { name = "cisternal-core", editable = "packages/cisternal-core" },
     { name = "cyclopts", specifier = ">=4.18.0,<6" },
     { name = "fastmcp", specifier = ">=4" },
+    { name = "joserfc", specifier = ">=1.7.1" },
     { name = "opentelemetry-api", specifier = ">=1.42.1" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'otlp'", specifier = ">=1.42.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otlp'", specifier = ">=1.42.1" },

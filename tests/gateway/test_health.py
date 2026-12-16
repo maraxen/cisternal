@@ -10,6 +10,7 @@ from typing import Any
 
 from fastmcp import Client
 
+from cisternal.gateway.access import UNCONFIGURED
 from cisternal.gateway.server import Gateway, GatewayApp, authorize_request, build_app
 from tests.gateway.helpers import FAST_SUPERVISOR, TOY_SERVER, toy_config
 
@@ -41,8 +42,10 @@ async def asgi_request(app: Any, method: str, path: str) -> tuple[int, Any, byte
     return status, (json.loads(body) if body else None), body
 
 
-def test_authorize_hook_denies_everything_in_task_1() -> None:
-    assert asyncio.run(authorize_request({"path": "/mcp"})) is False
+def test_unconfigured_hook_denies_everything() -> None:
+    # Task 2 changed this hook's meaning: with no [access] table it still fails closed (401),
+    # the same as Rust's Unconfigured mode. The Access check runs only when [access] is set.
+    assert asyncio.run(authorize_request({"path": "/mcp"})) == UNCONFIGURED
 
 
 def test_health_is_public_and_reports_states_without_paths() -> None:

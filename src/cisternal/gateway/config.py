@@ -63,7 +63,11 @@ class PluginSpec:
 
 @dataclass(frozen=True)
 class AccessSpec:
-    """Cloudflare Access settings. Task 2 consumes these; Task 1 only parses them."""
+    """Cloudflare Access settings, checked by ``parse_config`` and ``require_access`` (FR-2).
+
+    ``allowed_emails`` entries are lower-cased. ``team_domain`` is the bare team domain, so the
+    issuer is ``https://<team_domain>``.
+    """
 
     team_domain: str | None = None
     audience: str | None = None
@@ -132,8 +136,10 @@ def _parse_server(raw: Mapping[str, Any]) -> ServerSpec:
     host = raw.get("host")
     port = raw.get("port")
     hostname = raw.get("hostname")
-    if hostname is not None and not isinstance(hostname, str):
-        raise ConfigError("[server] hostname must be a string")
+    if hostname is not None:
+        if not isinstance(hostname, str):
+            raise ConfigError("[server] hostname must be a string")
+        hostname = normalize_hostname(hostname)
     if socket_path is not None and (host is not None or port is not None):
         raise ConfigError("[server] set either socket_path or host/port, not both")
     if socket_path is not None:
@@ -151,13 +157,68 @@ def _parse_server(raw: Mapping[str, Any]) -> ServerSpec:
     return ServerSpec(None, LOOPBACK_HOST, port, hostname)
 
 
+_ACCESS_KEYS = frozenset({"team_domain", "audience", "policy_ids", "allowed_emails"})
+_HOSTNAME_FORBIDDEN = ("://", "/", "?", "#", "@")
+
+
+def normalize_hostname(raw: str, where: str = "[server] hostname") -> str:
+    """Lower-case and check a bare hostname, as praxia's ``normalize_access_hostname`` does."""
+    trimmed = raw.strip()
+    if (
+        not trimmed
+        or any(token in trimmed for token in _HOSTNAME_FORBIDDEN)
+        or any(char.isspace() for char in trimmed)
+    ):
+        raise ConfigError(f"{where} must be a bare hostname, got {raw!r}")
+    return trimmed.lower()
+
+
 def _parse_access(raw: Mapping[str, Any]) -> AccessSpec:
+    unknown = sorted(set(raw) - _ACCESS_KEYS)
+    if unknown:
+        raise ConfigError(f"[access] has unknown keys {unknown}")
+    team_domain = _optional_str(raw, "team_domain", "[access]")
+    if team_domain is not None:
+        normalize_hostname(team_domain, "[access] team_domain")
+    audience = _optional_str(raw, "audience", "[access]")
+    if audience is not None and (not audience or any(c.isspace() for c in audience)):
+        raise ConfigError("[access] audience must be a non-empty string with no whitespace")
+    policy_ids = _str_tuple(raw.get("policy_ids", []), "[access] policy_ids")
+    if any(not policy_id.strip() for policy_id in policy_ids):
+        raise ConfigError("[access] policy_ids must not contain empty values")
+    emails = _str_tuple(raw.get("allowed_emails", []), "[access] allowed_emails")
     return AccessSpec(
-        team_domain=_optional_str(raw, "team_domain", "[access]"),
-        audience=_optional_str(raw, "audience", "[access]"),
-        policy_ids=_str_tuple(raw.get("policy_ids", []), "[access] policy_ids"),
-        allowed_emails=_str_tuple(raw.get("allowed_emails", []), "[access] allowed_emails"),
+        team_domain=team_domain,
+        audience=audience,
+        policy_ids=policy_ids,
+        allowed_emails=tuple(_normalize_email(email) for email in emails),
     )
+
+
+def _normalize_email(raw: str) -> str:
+    """Lower-case an allowlist entry. Plus addresses are not folded (FR-2)."""
+    email = raw.strip()
+    local, sep, domain = email.partition("@")
+    if not sep or not local or not domain or "@" in domain or any(c.isspace() for c in email):
+        raise ConfigError(f"[access] allowed_emails entry {raw!r} is not an email address")
+    return email.lower()
+
+
+def require_access(config: GatewayConfig) -> None:
+    """Refuse to serve without a complete ``[access]`` table and ``[server] hostname`` (FR-2)."""
+    missing = [
+        name
+        for name, value in (
+            ("[access] team_domain", config.access.team_domain),
+            ("[access] audience", config.access.audience),
+            ("[server] hostname", config.server.hostname),
+        )
+        if value is None
+    ]
+    if missing:
+        raise ConfigError(f"the gateway cannot serve without {', '.join(missing)}")
+    if not config.access.allowed_emails:
+        raise ConfigError("[access] allowed_emails is empty: nobody could sign in")
 
 
 def _parse_remotes(raw: Any) -> tuple[str, ...]:

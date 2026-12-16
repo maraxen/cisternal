@@ -3,8 +3,8 @@
 Layers, outside in:
 
 1. ``GatewayApp`` (ASGI). ``GET /health`` is the only route answered without authorization.
-   Every other request goes through ``authorize_request``, the FR-2 hook point. Task 1 ships a
-   hook that refuses everything; Task 2 replaces it with the Access JWT check.
+   Every other request goes through the FR-2 hook. Without an ``[access]`` table the hook refuses
+   everything (401); with one, it is ``AccessAuthorizer`` (``access.py``).
 2. The FastMCP app. It serves only the allowlisted tools (Visibility transforms, spike S2).
 3. ``_CallGuard``. It refuses unknown names and bad arguments before a child sees the call, and
    answers ``plugin_unavailable`` while a child is inside its backoff.
@@ -31,6 +31,7 @@ from fastmcp.server import create_proxy
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.transforms.visibility import Visibility
 
+from cisternal.gateway.access import UNCONFIGURED, Refusal, build_access_authorizer
 from cisternal.gateway.args import ArgumentRefused, check_arguments
 from cisternal.gateway.children import ChildSupervisor, PluginUnavailable, cancel_task
 from cisternal.gateway.config import (
@@ -40,6 +41,7 @@ from cisternal.gateway.config import (
     PluginSpec,
     ToolSpec,
     load_config,
+    require_access,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,16 +49,26 @@ logger = logging.getLogger(__name__)
 MCP_PATH = "/mcp"
 HEALTH_PATH = "/health"
 
-AuthorizeHook = Callable[[Mapping[str, Any]], Awaitable[bool]]
+# Return None to allow a request, or a Refusal to answer it. A plain bool is still accepted
+# (True allows, False is a 401) so older test hooks keep working.
+AuthorizeHook = Callable[[Mapping[str, Any]], Awaitable[Refusal | bool | None]]
 
 
-async def authorize_request(scope: Mapping[str, Any]) -> bool:
-    """FR-2 hook point. Task 2 replaces this with the Cloudflare Access JWT check.
+async def authorize_request(scope: Mapping[str, Any]) -> Refusal:
+    """The hook used when no ``[access]`` table is configured: refuse everything (fail closed).
 
-    Until then every request is refused, so the gateway answers only ``GET /health``.
+    The gateway answers only ``GET /health`` in that state, as Rust's ``Unconfigured`` mode does.
     """
     del scope
-    return False
+    return UNCONFIGURED
+
+
+def _refusal_of(result: Refusal | bool | None) -> Refusal | None:
+    if result is None or result is True:
+        return None
+    if isinstance(result, Refusal):
+        return result
+    return Refusal(401, "unauthorized", "hook_refused")
 
 
 def _error(code: str, **fields: Any) -> str:
@@ -198,11 +210,13 @@ class GatewayApp:
         if kind == "http" and scope["method"] == "GET" and scope["path"] == HEALTH_PATH:
             await _send_json(send, 200, self._gateway.health())
             return
-        if not await self._authorize(scope):
+        refusal = _refusal_of(await self._authorize(scope))
+        if refusal is not None:
+            logger.debug("refused %s %s: %s", kind, scope.get("path"), refusal.reason)
             if kind == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             else:
-                await _send_json(send, 401, {"error": "unauthorized"})
+                await _send_json(send, refusal.status, {"error": refusal.error})
             return
         await self._inner(scope, receive, send)
 
@@ -229,15 +243,27 @@ def prepare_socket_dir(socket_path: Path) -> None:
         socket_path.unlink()
 
 
+def default_authorizer(config: GatewayConfig) -> AuthorizeHook:
+    """The Access hook when ``[access]`` and ``[server] hostname`` are set, else fail closed."""
+    if config.access.team_domain is None or config.server.hostname is None:
+        return authorize_request
+    return build_access_authorizer(config)
+
+
 def make_server(
     config: GatewayConfig,
     *,
-    authorize: AuthorizeHook = authorize_request,
+    authorize: AuthorizeHook | None = None,
     **supervisor_options: Any,
 ) -> tuple[uvicorn.Server, Gateway]:
-    """Build the uvicorn server for a config. Raises ``ConfigError`` for an unsafe listener."""
+    """Build the uvicorn server for a config. Raises ``ConfigError`` for an unsafe listener.
+
+    With no ``authorize`` hook, the Access check is built from the config. Nothing is fetched
+    until a request arrives.
+    """
     gateway = Gateway(config, **supervisor_options)
-    app = build_app(gateway, authorize=authorize)
+    hook = authorize if authorize is not None else default_authorizer(config)
+    app = build_app(gateway, authorize=hook)
     listen = config.server
     if listen.socket_path is not None:
         prepare_socket_dir(listen.socket_path)
@@ -248,7 +274,8 @@ def make_server(
 
 
 async def serve(config: GatewayConfig) -> None:
-    server, _gateway = make_server(config)
+    require_access(config)
+    server, _gateway = make_server(config, authorize=build_access_authorizer(config))
     await server.serve()
 
 
