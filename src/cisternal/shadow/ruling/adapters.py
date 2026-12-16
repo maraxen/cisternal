@@ -42,6 +42,8 @@ class ImportReport:
 
     imported: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    # Owner skipped the item on the page; it stays open.
+    deferred: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
     not_written: list[str] = field(default_factory=list)
     still_open: list[str] = field(default_factory=list)

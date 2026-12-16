@@ -59,8 +59,14 @@ def _refuse_all(
 def _merge_into(report: ImportReport, sub: ImportReport) -> None:
     report.imported.extend(sub.imported)
     report.skipped.extend(sub.skipped)
+    report.deferred.extend(sub.deferred)
     report.refused.update(sub.refused)
     report.not_written.extend(sub.not_written)
+
+
+def _is_owner_skip(ruling: OwnerRuling) -> bool:
+    """True when the owner skipped the item on the page (not yet ruled)."""
+    return isinstance(ruling.answer, dict) and ruling.answer.get("skipped") is True
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -273,6 +279,9 @@ def import_labels(
         reason = packet_refusal(ruling, packet)
         if reason is not None:
             report.refused[ruling.item_id] = reason
+        elif _is_owner_skip(ruling):
+            # Not ruled yet: not routed, not written; stays in still_open.
+            report.deferred.append(ruling.item_id)
         else:
             rulings.append(ruling)
 
