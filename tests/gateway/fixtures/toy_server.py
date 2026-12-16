@@ -8,8 +8,12 @@ Tools:
 - cwd_report: returns the working directory and whether it is empty.
 - env_has: reports whether a named environment variable is set in the child.
 - echo: returns its validated arguments, so the tests can see what the child received.
+- slow / slow_cluster: sleep for S2_SLOW_SECONDS (default 2), to hold a concurrency slot in the
+  tests. slow_cluster has the cluster_read shape (remote, slurm_id).
+- structured_error: returns a structured error object, as a child does for a missing job.
 """
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -48,6 +52,23 @@ def env_has(name: str) -> bool:
 @mcp.tool()
 def echo(remote: str, slurm_id: str, include_tasks: bool = False) -> dict:
     return {"remote": remote, "slurm_id": slurm_id, "include_tasks": include_tasks}
+
+
+@mcp.tool()
+async def slow() -> str:
+    await asyncio.sleep(float(os.environ.get("S2_SLOW_SECONDS", "2")))
+    return "done"
+
+
+@mcp.tool()
+async def slow_cluster(remote: str, slurm_id: str) -> str:
+    await asyncio.sleep(float(os.environ.get("S2_SLOW_SECONDS", "2")))
+    return "done"
+
+
+@mcp.tool()
+def structured_error() -> dict:
+    return {"error": "no_such_job", "detail": "job 1 is not known"}
 
 
 if __name__ == "__main__":

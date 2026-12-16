@@ -86,11 +86,28 @@ class ServerSpec:
 
 
 @dataclass(frozen=True)
+class AuditSpec:
+    """Where the audit log goes. ``path`` None means the env var or the default decides (FR-5)."""
+
+    path: Path | None = None
+
+
+@dataclass(frozen=True)
+class LimitsSpec:
+    """Concurrency caps (FR-6): calls in flight in total, and ``cluster_read`` calls per plugin."""
+
+    max_in_flight: int = 4
+    cluster_read_per_plugin: int = 1
+
+
+@dataclass(frozen=True)
 class GatewayConfig:
     server: ServerSpec
     access: AccessSpec
     remotes: tuple[str, ...]
     plugins: tuple[PluginSpec, ...]
+    audit: AuditSpec = field(default_factory=AuditSpec)
+    limits: LimitsSpec = field(default_factory=LimitsSpec)
 
     def served_names(self) -> dict[str, tuple[PluginSpec, ToolSpec]]:
         """Map each served (prefixed) tool name to its plugin and tool spec."""
@@ -117,7 +134,48 @@ def parse_config(data: Mapping[str, Any]) -> GatewayConfig:
     remotes = _parse_remotes(data.get("remotes", []))
     plugins = _parse_plugins(data.get("plugins", []), remotes)
     _check_unique_served_names(plugins)
-    return GatewayConfig(server=server, access=access, remotes=remotes, plugins=plugins)
+    audit = _parse_audit(_table(data, "audit", "config"))
+    limits = _parse_limits(_table(data, "limits", "config"))
+    return GatewayConfig(
+        server=server,
+        access=access,
+        remotes=remotes,
+        plugins=plugins,
+        audit=audit,
+        limits=limits,
+    )
+
+
+def _parse_audit(raw: Mapping[str, Any]) -> AuditSpec:
+    unknown = sorted(set(raw) - {"path"})
+    if unknown:
+        raise ConfigError(f"[audit] has unknown keys {unknown}")
+    path = raw.get("path")
+    if path is None:
+        return AuditSpec()
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise ConfigError("[audit] path must be an absolute path")
+    return AuditSpec(path=Path(path))
+
+
+def _parse_limits(raw: Mapping[str, Any]) -> LimitsSpec:
+    unknown = sorted(set(raw) - {"max_in_flight", "cluster_read_per_plugin"})
+    if unknown:
+        raise ConfigError(f"[limits] has unknown keys {unknown}")
+    defaults = LimitsSpec()
+    return LimitsSpec(
+        max_in_flight=_positive_int(raw, "max_in_flight", defaults.max_in_flight),
+        cluster_read_per_plugin=_positive_int(
+            raw, "cluster_read_per_plugin", defaults.cluster_read_per_plugin
+        ),
+    )
+
+
+def _positive_int(raw: Mapping[str, Any], key: str, default: int) -> int:
+    value = raw.get(key, default)
+    if type(value) is not int or value < 1:  # bool is an int subclass; refuse it too
+        raise ConfigError(f"[limits] {key} must be a positive integer")
+    return value
 
 
 def _table(data: Mapping[str, Any], key: str, where: str, *, required: bool = False) -> dict:

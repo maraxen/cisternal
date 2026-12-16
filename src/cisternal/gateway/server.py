@@ -18,8 +18,10 @@ import contextlib
 import json
 import logging
 import os
+import re
 import stat
 import sys
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -28,11 +30,19 @@ import uvicorn
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server import create_proxy
+from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.transforms.visibility import Visibility
 
-from cisternal.gateway.access import UNCONFIGURED, Refusal, build_access_authorizer
+from cisternal.gateway.access import (
+    IDENTITY_STATE_KEY,
+    UNCONFIGURED,
+    Refusal,
+    VerifiedIdentity,
+    build_access_authorizer,
+)
 from cisternal.gateway.args import ArgumentRefused, check_arguments
+from cisternal.gateway.audit import AuditLog, build_record, client_family, resolve_audit_path
 from cisternal.gateway.children import ChildSupervisor, PluginUnavailable, cancel_task
 from cisternal.gateway.config import (
     LOOPBACK_HOST,
@@ -43,11 +53,13 @@ from cisternal.gateway.config import (
     load_config,
     require_access,
 )
+from cisternal.gateway.limits import ConcurrencyLimiter, RateLimited
 
 logger = logging.getLogger(__name__)
 
 MCP_PATH = "/mcp"
 HEALTH_PATH = "/health"
+SLURM_ID = re.compile(r"[0-9]{1,10}")
 
 # Return None to allow a request, or a Refusal to answer it. A plain bool is still accepted
 # (True allows, False is a 401) so older test hooks keep working.
@@ -78,8 +90,19 @@ def _error(code: str, **fields: Any) -> str:
 class Gateway:
     """Config, child supervisors and the FastMCP app that serves their allowlisted tools."""
 
-    def __init__(self, config: GatewayConfig, **supervisor_options: Any) -> None:
+    def __init__(
+        self,
+        config: GatewayConfig,
+        *,
+        audit: AuditLog | None = None,
+        **supervisor_options: Any,
+    ) -> None:
         self.config = config
+        # None means no audit lines are written (tests); make_server always passes a log.
+        self.audit = audit
+        self.limiter = ConcurrencyLimiter(
+            config.limits.max_in_flight, config.limits.cluster_read_per_plugin
+        )
         self.served: dict[str, tuple[PluginSpec, ToolSpec]] = config.served_names()
         self.supervisors: dict[str, ChildSupervisor] = {
             plugin.name: ChildSupervisor(
@@ -127,49 +150,225 @@ class Gateway:
             "plugins": {name: sup.status() for name, sup in self.supervisors.items()},
         }
 
+    def record(
+        self,
+        *,
+        outcome: str,
+        tool: str | None,
+        identity: VerifiedIdentity | None,
+        user_agent: str | None,
+        started: float,
+        error: str | None,
+        remote: str | None = None,
+        slurm_id: str | None = None,
+    ) -> None:
+        """Write one FR-5 audit line. A write failure is logged and never fails the call."""
+        if self.audit is None:
+            return
+        record = build_record(
+            outcome=outcome,
+            tool=tool,
+            email=identity.subject if identity is not None else None,
+            sub=identity.jwt_sub if identity is not None else None,
+            client=client_family(user_agent),
+            duration_ms=(time.monotonic() - started) * 1000,
+            remote=remote,
+            slurm_id=slurm_id,
+            error=error,
+        )
+        try:
+            self.audit.write(record)
+        except OSError:
+            logger.error("audit write failed (outcome %s); the call was not affected", outcome)
+
 
 class _CallGuard(Middleware):
-    """Refuse unserved names and bad arguments before the child sees the call (FR-4)."""
+    """Refuse unserved names, bad arguments and over-limit calls; audit every call's outcome.
+
+    Order: allowlist, arguments, plugin availability, concurrency slot, child. A refusal before
+    the child is reached never spawns or touches it.
+    """
 
     def __init__(self, gateway: Gateway) -> None:
         self._gateway = gateway
 
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        gateway = self._gateway
         name = context.message.name
-        entry = self._gateway.served.get(name)
+        arguments = context.message.arguments or {}
+        started = time.monotonic()
+        identity, user_agent = _request_context()
+        remote, slurm_id = _loggable_args(arguments, gateway.config.remotes)
+
+        def audit(outcome: str, error: str | None = None) -> None:
+            gateway.record(
+                outcome=outcome,
+                tool=name if name in gateway.served else None,
+                identity=identity,
+                user_agent=user_agent,
+                started=started,
+                error=error,
+                remote=remote,
+                slurm_id=slurm_id,
+            )
+
+        entry = gateway.served.get(name)
         # The middleware runs before the Visibility lookup, so unserved names are refused here.
         if entry is None:
+            audit("refused", "unknown_tool")
             raise ToolError(f"Unknown tool: '{name}'")
         plugin, tool = entry
         try:
-            check_arguments(
-                tool.args, context.message.arguments or {}, self._gateway.config.remotes
-            )
+            check_arguments(tool.args, arguments, gateway.config.remotes)
         except ArgumentRefused as exc:
+            audit("refused", "bad_argument")
             raise ToolError(
                 _error("bad_argument", tool=name, argument=exc.argument, reason=exc.reason)
             ) from None
-        supervisor = self._gateway.supervisors[plugin.name]
-        _raise_if_unavailable(supervisor, name)
+        supervisor = gateway.supervisors[plugin.name]
+        if not _gate_passes(supervisor):
+            audit("child_failed", "plugin_unavailable")
+            raise ToolError(_unavailable_error(supervisor, name)) from None
         try:
-            return await call_next(context)
-        except Exception:
-            _raise_if_unavailable(supervisor, name)
-            raise
+            with gateway.limiter.slot(plugin.name, tool.risk):
+                try:
+                    result = await call_next(context)
+                except Exception as exc:
+                    if not _gate_passes(supervisor):
+                        audit("child_failed", "plugin_unavailable")
+                        raise ToolError(_unavailable_error(supervisor, name)) from None
+                    outcome, code = _classify_exception(exc)
+                    audit(outcome, code)
+                    raise
+        except RateLimited as exc:
+            audit("refused", "rate_limited")
+            raise ToolError(
+                _error(
+                    "rate_limited",
+                    tool=name,
+                    limit=exc.scope,
+                    retry_after_s=exc.retry_after_s,
+                )
+            ) from None
+        code = _result_error(result)
+        if code is None:
+            audit("ok")
+        else:
+            audit("tool_error", code)
+        return result
 
 
-def _raise_if_unavailable(supervisor: ChildSupervisor, tool_name: str) -> None:
+def _gate_passes(supervisor: ChildSupervisor) -> bool:
+    try:
+        supervisor.gate()
+    except PluginUnavailable:
+        return False
+    return True
+
+
+def _unavailable_error(supervisor: ChildSupervisor, tool_name: str) -> str:
     try:
         supervisor.gate()
     except PluginUnavailable as exc:
-        raise ToolError(
-            _error(
-                "plugin_unavailable",
-                tool=tool_name,
-                plugin=exc.plugin,
-                retry_after_s=exc.retry_after_s,
-            )
-        ) from None
+        return _error(
+            "plugin_unavailable",
+            tool=tool_name,
+            plugin=exc.plugin,
+            retry_after_s=exc.retry_after_s,
+        )
+    # The gate reopened between the check and this call: report it as still unavailable.
+    return _error("plugin_unavailable", tool=tool_name, plugin=supervisor.plugin, retry_after_s=1)
+
+
+def _classify_exception(exc: Exception) -> tuple[str, str]:
+    """Outcome and error code for a child call that raised, and it was not a gateway refusal."""
+    if isinstance(exc, ToolError):
+        # The child's tool reported an error; its structured code is kept when it has one.
+        code = _json_error_code(str(exc)) or "unspecified"
+        if code == "plugin_unavailable":
+            return "child_failed", code
+        return "tool_error", code
+    if isinstance(exc, TimeoutError):
+        return "child_failed", "timeout"
+    return "child_failed", "child_crashed"
+
+
+def _json_error_code(text: str) -> str | None:
+    """The string ``error`` of a JSON object in ``text``, or None."""
+    try:
+        payload = json.loads(text[text.find("{") :]) if "{" in text else None
+    except ValueError:
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+        return payload["error"] or "unspecified"
+    return None
+
+
+def _result_error(result: Any) -> str | None:
+    """The ``error`` code of a child result, or None when it carries no error field.
+
+    A result carries an error when its structured content or a JSON text block has an ``error``
+    key. Its value is the code; an empty or non-string value is recorded as ``unspecified``.
+    """
+    structured = getattr(result, "structured_content", None)
+    if isinstance(structured, dict) and "error" in structured:
+        value = structured["error"]
+        return value if isinstance(value, str) and value else "unspecified"
+    for block in getattr(result, "content", None) or []:
+        text = getattr(block, "text", None)
+        if not text or not text.lstrip().startswith("{"):
+            continue
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and "error" in payload:
+            value = payload["error"]
+            return value if isinstance(value, str) and value else "unspecified"
+    return None
+
+
+def _loggable_args(
+    arguments: Mapping[str, Any], remotes: tuple[str, ...]
+) -> tuple[str | None, str | None]:
+    """The ``remote`` and ``slurm_id`` values for the audit line, only when they are valid.
+
+    An invalid value is logged as null, so a caller cannot write arbitrary text into the log.
+    """
+    remote = arguments.get("remote")
+    slurm_id = arguments.get("slurm_id")
+    return (
+        remote if isinstance(remote, str) and remote in remotes else None,
+        slurm_id if isinstance(slurm_id, str) and SLURM_ID.fullmatch(slurm_id) else None,
+    )
+
+
+def _request_context() -> tuple[VerifiedIdentity | None, str | None]:
+    """The verified identity and User-Agent of the HTTP request carrying this tool call.
+
+    Outside an HTTP request (the in-memory client in tests) both are None.
+    """
+    try:
+        request = get_http_request()
+    except RuntimeError:
+        return None, None
+    return _scope_identity(request.scope), request.headers.get("user-agent")
+
+
+def _scope_identity(scope: Mapping[str, Any]) -> VerifiedIdentity | None:
+    state = scope.get("state")
+    if isinstance(state, Mapping):
+        identity = state.get(IDENTITY_STATE_KEY)
+        if isinstance(identity, VerifiedIdentity):
+            return identity
+    return None
+
+
+def _scope_user_agent(scope: Mapping[str, Any]) -> str | None:
+    for name, value in scope.get("headers") or []:
+        if name.lower() == b"user-agent":
+            return value.decode("latin-1")
+    return None
 
 
 async def _send_json(send: Any, status: int, payload: Mapping[str, Any]) -> None:
@@ -213,6 +412,18 @@ class GatewayApp:
         refusal = _refusal_of(await self._authorize(scope))
         if refusal is not None:
             logger.debug("refused %s %s: %s", kind, scope.get("path"), refusal.reason)
+            # An auth refusal happens before any tool name is known, so the line has tool null.
+            # A 403 still carries the verified identity, which the authorizer stored in the scope.
+            if kind == "http":
+                started = time.monotonic()
+                self._gateway.record(
+                    outcome="refused",
+                    tool=None,
+                    identity=_scope_identity(scope),
+                    user_agent=_scope_user_agent(scope),
+                    started=started,
+                    error=refusal.reason,
+                )
             if kind == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             else:
@@ -261,7 +472,9 @@ def make_server(
     With no ``authorize`` hook, the Access check is built from the config. Nothing is fetched
     until a request arrives.
     """
-    gateway = Gateway(config, **supervisor_options)
+    path, source = resolve_audit_path(config.audit.path)
+    logger.info("audit log %s (decided by %s)", path, source)
+    gateway = Gateway(config, audit=AuditLog(path, source=source), **supervisor_options)
     hook = authorize if authorize is not None else default_authorizer(config)
     app = build_app(gateway, authorize=hook)
     listen = config.server

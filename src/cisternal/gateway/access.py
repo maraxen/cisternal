@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 CF_ACCESS_JWT_HEADER = b"cf-access-jwt-assertion"
 HOST_HEADER = b"host"
+# The key under scope["state"] where the verified VerifiedIdentity is stored for the audit log.
+IDENTITY_STATE_KEY = "cisternal_identity"
 
 CLOCK_SKEW_SECS = 60
 PERSON_MAX_LIFETIME_SECS = 3600
@@ -432,6 +434,9 @@ class AccessAuthorizer:
             return Refusal(UNAUTHORIZED.status, UNAUTHORIZED.error, exc.reason)
         except KeyServerUnavailable:
             return UNAVAILABLE
+        # Hand the verified identity to the audit layer: the ASGI wrapper (refusals) and the tool
+        # middleware (calls) read it from the scope's state. Nothing else from the request is kept.
+        scope.setdefault("state", {})[IDENTITY_STATE_KEY] = identity
         if identity.subject not in self._allowed:
             logger.debug("Access JWT valid but email not on the allowlist")
             return FORBIDDEN
