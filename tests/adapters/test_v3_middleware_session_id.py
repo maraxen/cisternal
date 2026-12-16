@@ -12,7 +12,7 @@ import fastmcp
 from fastmcp.server.middleware.middleware import MiddlewareContext
 import pytest
 
-from cisternal import init
+from cisternal import init, workspace_root_context
 from cisternal.adapters import v3_middleware as v3_middleware_mod
 from cisternal.adapters.base import PassthroughAdapter
 from cisternal.adapters.v3_middleware import CisternalMiddleware
@@ -30,7 +30,7 @@ def cleanup_pipeline():
 
     for t in threading.enumerate():
         if t.name == "cisternal-git-state-capture" and t.is_alive():
-            t.join(timeout=1.0)
+            t.join(timeout=5.0)
     if pipeline_module._global_pipeline is not None:
         pipeline_module._global_pipeline.shutdown()
         pipeline_module._global_pipeline = None
@@ -208,3 +208,41 @@ async def test_fastmcp_server_propagates_meta_session_id(tmp_path: Path) -> None
 
     assert observed == ["real-fastmcp-sid"]
     assert session_id_var.get() is None
+
+
+@pytest.mark.asyncio
+async def test_middleware_tool_shape_cwd_propagation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CisternalMiddleware populates mcp.tool_shape cwd from workspace_root_var or os.getcwd()."""
+    shadow = ShadowExporter()
+    init(log_dir=tmp_path, exporters=[shadow], heartbeat_interval=60.0)
+
+    default_dir = tmp_path / "default_cwd"
+    default_dir.mkdir()
+    ws_dir = tmp_path / "bound_ws"
+    ws_dir.mkdir()
+    monkeypatch.chdir(default_dir)
+
+    async def call_next(_ctx: Any) -> dict[str, Any]:
+        return {"ok": True}
+
+    mw = CisternalMiddleware()
+    ctx = _make_context(arguments={"flag": True})
+
+    # 1) Unbound workspace_root_var falls back to os.getcwd().
+    await mw.on_call_tool(ctx, call_next)
+
+    # 2) Bound workspace_root_context takes precedence over os.getcwd().
+    with workspace_root_context(ws_dir):
+        await mw.on_call_tool(ctx, call_next)
+
+    pipeline = pipeline_module.get_pipeline()
+    assert pipeline is not None
+    pipeline.shutdown(timeout=2.0)
+    pipeline_module._global_pipeline = None
+
+    shapes = [r for r in shadow.records if r.name == "mcp.tool_shape"]
+    assert len(shapes) == 2
+    assert shapes[0].fields["cwd"] == str(default_dir)
+    assert shapes[1].fields["cwd"] == str(ws_dir)

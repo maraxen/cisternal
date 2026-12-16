@@ -93,6 +93,10 @@ _M3_LAZY: dict[str, tuple[str, str]] = {
     ),
     "codepath": ("cisternal.telemetry.codepath", "codepath"),
     "compute_arg_shape": ("cisternal.telemetry.codepath", "compute_arg_shape"),
+    "emit_skill_opportunity": (
+        "cisternal.telemetry.codepath",
+        "emit_skill_opportunity",
+    ),
     "emit_tool_shape": ("cisternal.telemetry.codepath", "emit_tool_shape"),
 }
 
@@ -268,5 +272,6 @@ __all__ = [
     "analysis",
     "codepath",
     "compute_arg_shape",
+    "emit_skill_opportunity",
     "emit_tool_shape",
 ]
