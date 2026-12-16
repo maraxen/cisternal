@@ -207,3 +207,32 @@ def safe_read(path, con) -> str:
     lat = propagate_parameter_lattice(idx)
     rep = analyze_cfg_and_taint(idx, lat)
     assert rep.taint_findings == []
+
+
+def test_explicit_codepath_guard_class_invariant_is_honored(tmp_path: Path) -> None:
+    """Explicit guard_class='invariant' on cisternal.codepath() overrides cp_id substrings."""
+    pkg = tmp_path / "src" / "demo"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "guards.py").write_text(
+        """
+import cisternal
+
+def check_floor(n: int) -> None:
+    if n < 2:
+        cisternal.codepath(
+            "stepback.record.path_a_evidence_required",
+            regime="anti_gaming",
+            guard_class="invariant",
+        )
+        raise ValueError("floor")
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    idx = index_codebase(tmp_path)
+    lat = propagate_parameter_lattice(idx)
+    rep = analyze_cfg_and_taint(idx, lat)
+    markers = [c for c in rep.codepaths if c.codepath_id == "stepback.record.path_a_evidence_required"]
+    assert len(markers) == 1
+    assert markers[0].guard_class == "invariant"

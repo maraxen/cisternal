@@ -970,16 +970,20 @@ def analyze_cfg_and_taint(
     for mod in sorted(index.modules.values(), key=lambda m: m.module):
         if mod.is_test:
             continue
-        for cp_id, fn_fq, lineno in mod.codepath_markers:
+        for cp_id, fn_fq, lineno, explicit_gc in mod.codepath_markers:
             fn = index.functions.get(fn_fq)
             if fn is None:
                 continue
             parent_tool = _resolve_parent_tool(fn, index, lattice, effective_repo)
-            gclass: GuardClass = "invariant" if (
-                "refused" in cp_id.lower()
-                or "invariant" in cp_id.lower()
-                or "l3" in cp_id.lower()
-            ) else "none"
+            gclass: GuardClass
+            if explicit_gc == "invariant":
+                gclass = "invariant"
+            elif explicit_gc == "none":
+                gclass = "none"
+            elif "refused" in cp_id.lower() or "invariant" in cp_id.lower() or "l3" in cp_id.lower():
+                gclass = "invariant"
+            else:
+                gclass = "none"
             report.codepaths.append(
                 CodepathNode(
                     codepath_id=cp_id,

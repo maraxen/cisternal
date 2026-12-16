@@ -350,7 +350,7 @@ class ModuleInfo:
     functions: dict[str, FunctionInfo] = field(default_factory=dict)
     cyclopts_apps: dict[str, str] = field(default_factory=dict)
     cyclopts_app_mounts: list[tuple[str, str]] = field(default_factory=list)
-    codepath_markers: list[tuple[str, str, int]] = field(default_factory=list)
+    codepath_markers: list[tuple[str, str, int, str | None]] = field(default_factory=list)
 
 
 @dataclass
@@ -1019,7 +1019,12 @@ def index_codebase(repo_path: Path) -> CodebaseIndex:
                     if cp_id is None and "codepath_id" in call.kw_args:
                         cp_id = _extract_const_str(call.kw_args["codepath_id"])
                     if cp_id:
-                        m_info.codepath_markers.append((cp_id, fqname, call.line))
+                        explicit_gc = (
+                            _extract_const_str(call.kw_args["guard_class"])
+                            if "guard_class" in call.kw_args
+                            else None
+                        )
+                        m_info.codepath_markers.append((cp_id, fqname, call.line, explicit_gc))
 
         for stmt in tree.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
