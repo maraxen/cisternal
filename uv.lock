@@ -222,11 +222,16 @@ dependencies = [
     { name = "cyclopts" },
     { name = "doquet" },
     { name = "fastmcp" },
+    { name = "joserfc" },
     { name = "opentelemetry-api" },
     { name = "pyyaml" },
 ]
 
 [package.optional-dependencies]
+gateway = [
+    { name = "fastmcp" },
+    { name = "mcp" },
+]
 otlp = [
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -255,6 +260,9 @@ requires-dist = [
     { name = "cyclopts", specifier = ">=4.18.0,<6" },
     { name = "doquet", specifier = ">=0.1,<0.2" },
     { name = "fastmcp", specifier = ">=4" },
+    { name = "fastmcp", marker = "extra == 'gateway'", specifier = ">=4.0.10,<4.1" },
+    { name = "joserfc", specifier = ">=1.7.1" },
+    { name = "mcp", marker = "extra == 'gateway'", specifier = ">=2.2.0,<2.3" },
     { name = "opentelemetry-api", specifier = ">=1.42.1" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'otlp'", specifier = ">=1.42.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otlp'", specifier = ">=1.42.1" },
@@ -262,7 +270,7 @@ requires-dist = [
     { name = "opentelemetry-semantic-conventions", marker = "extra == 'otlp'", specifier = ">=0.63b1" },
     { name = "pyyaml", specifier = ">=6.0.2" },
 ]
-provides-extras = ["otlp"]
+provides-extras = ["gateway", "otlp"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -1,0 +1,32 @@
+# cisternal tool gateway (spec 261216_remote-tool-host, FR-1 to FR-7, FR-16).
+#
+# A systemd USER unit of the dedicated account (D5). Enable lingering for that account, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now cisternal-gateway.service
+# Install the unit to ~/.config/systemd/user/. The runbook has the full order.
+
+[Unit]
+Description=cisternal tool gateway (shared MCP tools behind Cloudflare Access)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cisternal-gateway serve --config %h/.config/cisternal-gateway/gateway.toml
+# A user manager's default PATH does not include ~/.local/bin. The myxcel child is started by name
+# and inherits this PATH (children.py), so it must be set here.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Restart after any exit, so a crash never leaves the tools down silently. Clients get 401/503
+# from the gateway while it is down. The one exception is a config or start-up refusal, which
+# exits 2 (server.py main): that is not retried, because retrying cannot succeed until the owner
+# fixes the file. The runbook says how to start the unit again after the fix.
+Restart=always
+RestartPreventExitStatus=2
+RestartSec=5
+# Files the gateway writes (the socket directory, the audit log) are owner-only.
+UMask=0077
+NoNewPrivileges=yes
+# Plugin children (myxcel and the ssh it rides on) stay in this unit's cgroup, so a gateway
+# stop or crash takes their in-flight calls down with it (FR-3).
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

@@ -25,6 +25,7 @@ dependencies = [
     "cyclopts>=4.18.0,<6",
     "doquet>=0.1,<0.2",
     "fastmcp>=4",
+    "joserfc>=1.7.1",
     "opentelemetry-api>=1.42.1",
     "pyyaml>=6.0.2",
 ]
@@ -34,6 +35,12 @@ Homepage = "https://github.com/maraxen/cisternal"
 Repository = "https://github.com/maraxen/cisternal"
 
 [project.optional-dependencies]
+# The tool gateway reads private fastmcp and mcp members (compat.py), so it pins the versions it
+# was checked against. The core `fastmcp>=4` bound stays as it is for other projects.
+gateway = [
+    "fastmcp>=4.0.10,<4.1",
+    "mcp>=2.2.0,<2.3",
+]
 otlp = [
     "opentelemetry-sdk>=1.42.1",
     "opentelemetry-semantic-conventions>=0.63b1",
@@ -59,6 +66,7 @@ dev = [
 [project.scripts]
 cisternal = "cisternal.cli:app"
 cisternal-hook = "cisternal.usage.cli_hook:main"
+cisternal-gateway = "cisternal.gateway.server:cli"
 
 [project.entry-points."cisternal.emitters"]
 antigravity = "cisternal.export.registry:antigravity_factory"
@@ -82,6 +90,8 @@ where = ["src"]
 [tool.setuptools.package-data]
 "cisternal.assets" = ["data/*.toml"]
 "cisternal.shadow.ruling" = ["template.html"]
+# Gateway plugin profiles (FR-14) and systemd unit templates (FR-16), read with importlib.resources.
+"cisternal.gateway" = ["profiles/*.toml", "units/*.service"]
 # `cisternal plugin install` falls back to this when installed from a wheel;
 # regenerate with `cisternal assets snapshot --out src/cisternal/agent_plugin.json`.
 "cisternal" = ["agent_plugin.json"]
