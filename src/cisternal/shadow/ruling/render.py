@@ -1,10 +1,12 @@
 """Render the owner ruling page (Path A) or offline sheet (Path B), spec §5.2 and §5.5.
 
-Both modes share one HTML template (`template.html`, shipped as package data).
-Blocks marked `/*@page*/ ... /*@/page*/` are kept only for the page, and
-`/*@sheet*/ ... /*@/sheet*/` only for the sheet, so the sheet carries no
-capability code. The packet is embedded as JSON with every `<`, `>` and `&`
-written as a `\\uXXXX` escape, so packet text can never close the script tag.
+Page mode renders through doquet's standalone shell
+(`doquet.standalone_page(to_ruling_v1(packet))`). Sheet mode renders from
+`template.html` (shipped as package data), whose `/*@page*/ ... /*@/page*/`
+blocks are stripped at render time and whose `/*@sheet*/ ... /*@/sheet*/`
+blocks are kept, so the sheet carries no capability code. The sheet embeds the
+packet as JSON with every `<`, `>` and `&` written as a `\\uXXXX` escape, so
+packet text can never close the script tag.
 """
 
 from __future__ import annotations
