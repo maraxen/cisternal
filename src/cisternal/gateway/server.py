@@ -233,6 +233,11 @@ class _CallGuard(Middleware):
             with gateway.limiter.slot(plugin.name, tool.risk):
                 try:
                     result = await call_next(context)
+                except asyncio.CancelledError:
+                    # A client disconnect cancels the call. It is a BaseException, so the branch
+                    # below would miss it: write the one line here, then let the cancel go on.
+                    audit("child_failed", "cancelled")
+                    raise
                 except Exception as exc:
                     if not _gate_passes(supervisor):
                         audit("child_failed", "plugin_unavailable")
@@ -409,13 +414,14 @@ class GatewayApp:
         if kind == "http" and scope["method"] == "GET" and scope["path"] == HEALTH_PATH:
             await _send_json(send, 200, self._gateway.health())
             return
+        # Start the clock before authorization, so duration covers the Access check too.
+        started = time.monotonic()
         refusal = _refusal_of(await self._authorize(scope))
         if refusal is not None:
             logger.debug("refused %s %s: %s", kind, scope.get("path"), refusal.reason)
             # An auth refusal happens before any tool name is known, so the line has tool null.
             # A 403 still carries the verified identity, which the authorizer stored in the scope.
             if kind == "http":
-                started = time.monotonic()
                 self._gateway.record(
                     outcome="refused",
                     tool=None,

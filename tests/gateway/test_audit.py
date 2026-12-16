@@ -344,6 +344,22 @@ def test_unknown_outcome_is_rejected() -> None:
         )
 
 
+def test_refusal_duration_includes_the_authorize_check(tmp_path: Path) -> None:
+    """The clock starts before authorization, so a slow Access check shows in duration_ms."""
+    gateway, log_path = _gateway(tmp_path)
+
+    async def slow_deny(scope: dict[str, Any]) -> Refusal:
+        await asyncio.sleep(0.05)
+        return Refusal(401, "unauthorized", "unauthorized")
+
+    app = GatewayApp(_NoInner(), gateway, slow_deny)
+    asyncio.run(app(_http_scope(), _no_receive, _no_send))
+
+    (line,) = _read_lines(log_path)
+    assert line["outcome"] == "refused"
+    assert line["duration_ms"] >= 40
+
+
 # Helpers for the HTTP-layer tests.
 
 

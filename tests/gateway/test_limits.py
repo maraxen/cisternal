@@ -130,6 +130,36 @@ def test_slot_is_released_after_a_cancelled_call() -> None:
     assert limiter.in_flight == 0
 
 
+def test_cancelled_call_writes_one_line_and_frees_its_slot(tmp_path: Path) -> None:
+    """A client disconnect cancels the call: one child_failed/cancelled line, slot released."""
+    gateway, log_path = _gateway(tmp_path, env={"S2_SLOW_SECONDS": "5"})
+
+    async def wait_until(predicate: Any) -> None:
+        for _ in range(500):
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("condition not reached")
+
+    async def scenario() -> None:
+        async with gateway.running(), Client(gateway.mcp) as client:
+            task = asyncio.create_task(client.call_tool("toy_slow", {}))
+            await wait_until(lambda: gateway.limiter.in_flight == 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await wait_until(lambda: gateway.limiter.in_flight == 0)
+            await wait_until(lambda: log_path.exists() and log_path.read_text().strip() != "")
+
+    asyncio.run(scenario())
+    lines = _lines(log_path)
+    assert len(lines) == 1
+    assert lines[0]["outcome"] == "child_failed"
+    assert lines[0]["error"] == "cancelled"
+    assert lines[0]["tool"] == "toy_slow"
+    assert gateway.limiter.in_flight == 0
+
+
 def test_failing_child_call_does_not_leak_a_slot(tmp_path: Path) -> None:
     gateway, _ = _gateway(tmp_path)
 
