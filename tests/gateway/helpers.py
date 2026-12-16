@@ -38,6 +38,11 @@ def toy_plugin(
                 "risk": "read",
                 "args": {"name": {"type": "string", "required": True}},
             },
+            {
+                "name": "env_value",
+                "risk": "read",
+                "args": {"name": {"type": "string", "required": True}},
+            },
             {"name": "crash", "risk": "read"},
             {"name": "echo", "risk": "cluster_read", "args": ECHO_ARGS},
         ]

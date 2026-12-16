@@ -52,6 +52,21 @@ def test_child_env_is_only_the_configured_extras(monkeypatch: pytest.MonkeyPatch
     asyncio.run(scenario())
 
 
+def test_child_inherits_the_gateway_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The myxcel child is started by name, so it must see the gateway's PATH. The systemd unit
+    # sets PATH to include ~/.local/bin; this shows the child gets that value, not a default.
+    monkeypatch.setenv("PATH", "/gateway-test/bin:/usr/bin:/bin")
+    config = toy_config()
+
+    async def scenario() -> None:
+        gateway = Gateway(config, **FAST_SUPERVISOR)
+        async with gateway.running(), Client(gateway.mcp) as client:
+            seen = (await client.call_tool("toy_env_value", {"name": "PATH"})).data
+            assert seen == "/gateway-test/bin:/usr/bin:/bin"
+
+    asyncio.run(scenario())
+
+
 def test_crash_then_backoff_then_restart() -> None:
     # A longer first backoff makes the "down" window observable.
     options = {**FAST_SUPERVISOR, "backoff_initial": 0.5}

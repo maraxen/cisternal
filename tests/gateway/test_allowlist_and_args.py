@@ -18,7 +18,14 @@ from cisternal.gateway.config import ConfigError
 from cisternal.gateway.server import Gateway
 from tests.gateway.helpers import FAST_SUPERVISOR, gateway_config_dict, toy_config, toy_plugin
 
-SERVED = {"toy_safe_ping", "toy_cwd_report", "toy_env_has", "toy_crash", "toy_echo"}
+SERVED = {
+    "toy_safe_ping",
+    "toy_cwd_report",
+    "toy_env_has",
+    "toy_env_value",
+    "toy_crash",
+    "toy_echo",
+}
 
 
 def _error_payload(exc: BaseException) -> dict:

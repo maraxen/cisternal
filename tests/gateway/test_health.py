@@ -95,4 +95,65 @@ def test_health_route_is_gated_only_by_method_and_path() -> None:
         status, _payload, _raw = await asgi_request(app, "GET", "/health/extra")
         assert status == 401
 
+
+async def _health_with_headers(app: Any, headers: list[tuple[bytes, bytes]]) -> int:
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/health",
+        "headers": headers,
+        "query_string": b"",
+        "root_path": "",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("test", 1),
+        "http_version": "1.1",
+    }
+    messages: list[dict] = []
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    await app(scope, receive, send)
+    return messages[0]["status"]
+
+
+def test_health_answers_only_local_requests() -> None:
+    # FR-7 and FR-16: a request that came through the tunnel (the public Host, or any Cf-* header)
+    # gets 404, so the health body is never visible from outside. A plain local request gets 200.
+    config = toy_config(
+        server={"host": "127.0.0.1", "port": 8765, "hostname": "tools.praxia.systems"}
+    )
+
+    async def scenario() -> None:
+        app = build_app(Gateway(config, **FAST_SUPERVISOR))
+        local = [(b"host", b"127.0.0.1:8765")]
+        assert await _health_with_headers(app, local) == 200
+        assert await _health_with_headers(app, [(b"host", b"localhost")]) == 200
+
+        public_host = [(b"host", b"tools.praxia.systems")]
+        assert await _health_with_headers(app, public_host) == 404
+        assert await _health_with_headers(app, [(b"host", b"TOOLS.praxia.systems:443")]) == 404
+
+        for cf_header in (b"cf-ray", b"cf-connecting-ip", b"cf-access-jwt-assertion"):
+            headers = [(b"host", b"127.0.0.1:8765"), (cf_header, b"x")]
+            assert await _health_with_headers(app, headers) == 404, cf_header
+
+    asyncio.run(scenario())
+
+
+def test_health_without_a_configured_hostname_still_refuses_cf_headers() -> None:
+    config = toy_config()
+
+    async def scenario() -> None:
+        app = build_app(Gateway(config, **FAST_SUPERVISOR))
+        assert await _health_with_headers(app, [(b"host", b"127.0.0.1")]) == 200
+        headers = [(b"host", b"127.0.0.1"), (b"cf-ray", b"abc")]
+        assert await _health_with_headers(app, headers) == 404
+
+    asyncio.run(scenario())
+
     asyncio.run(scenario())

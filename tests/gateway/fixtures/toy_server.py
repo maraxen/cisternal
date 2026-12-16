@@ -50,6 +50,12 @@ def env_has(name: str) -> bool:
 
 
 @mcp.tool()
+def env_value(name: str) -> str | None:
+    """Return a variable's value in the child, so a test can see what it inherited."""
+    return os.environ.get(name)
+
+
+@mcp.tool()
 def echo(remote: str, slurm_id: str, include_tasks: bool = False) -> dict:
     return {"remote": remote, "slurm_id": slurm_id, "include_tasks": include_tasks}
 

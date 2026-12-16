@@ -1,0 +1,27 @@
+# cloudflared tunnel for tools.praxia.systems (spec 261216_remote-tool-host, FR-1, FR-16).
+#
+# The tunnel is dashboard-managed. Its public-hostname route (set in the Zero Trust dashboard,
+# runbook step 7) points at the gateway. There is no local ingress file: a local config file has
+# no effect on a remotely-managed tunnel.
+#
+# The token never appears in argv or the environment. systemd reads it from the 0600 file in
+# ~/.config/cisternal-gateway/tunnel-token and exposes it under $CREDENTIALS_DIRECTORY (A39).
+#
+# Requires cloudflared 2025.4.0 or later: --token-file is for remotely-managed tunnels only.
+
+[Unit]
+Description=cloudflared tunnel for tools.praxia.systems
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+LoadCredential=tunnel-token:%h/.config/cisternal-gateway/tunnel-token
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate run --token-file ${CREDENTIALS_DIRECTORY}/tunnel-token
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

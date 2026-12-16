@@ -30,7 +30,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -425,7 +425,7 @@ class AccessAuthorizer:
         self._verifier = verifier
         self._allowed = frozenset(allowed_emails)
 
-    async def __call__(self, scope: Mapping[str, Any]) -> Refusal | None:
+    async def __call__(self, scope: MutableMapping[str, Any]) -> Refusal | None:
         headers = _scope_headers(scope)
         try:
             identity = await self._verifier.verify_headers(headers)

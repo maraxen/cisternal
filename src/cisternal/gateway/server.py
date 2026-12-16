@@ -22,7 +22,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +54,7 @@ from cisternal.gateway.config import (
     require_access,
 )
 from cisternal.gateway.limits import ConcurrencyLimiter, RateLimited
+from cisternal.gateway.perms import check_startup_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +64,10 @@ SLURM_ID = re.compile(r"[0-9]{1,10}")
 
 # Return None to allow a request, or a Refusal to answer it. A plain bool is still accepted
 # (True allows, False is a 401) so older test hooks keep working.
-AuthorizeHook = Callable[[Mapping[str, Any]], Awaitable[Refusal | bool | None]]
+AuthorizeHook = Callable[[MutableMapping[str, Any]], Awaitable[Refusal | bool | None]]
 
 
-async def authorize_request(scope: Mapping[str, Any]) -> Refusal:
+async def authorize_request(scope: MutableMapping[str, Any]) -> Refusal:
     """The hook used when no ``[access]`` table is configured: refuse everything (fail closed).
 
     The gateway answers only ``GET /health`` in that state, as Rust's ``Unconfigured`` mode does.
@@ -376,6 +377,25 @@ def _scope_user_agent(scope: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _came_through_tunnel(scope: Mapping[str, Any], hostname: str | None) -> bool:
+    """True when a request carries the public Host or any Cloudflare ``Cf-*`` header (FR-7).
+
+    cloudflared sends the public hostname as Host and adds ``Cf-Ray`` and friends. Either one
+    means the request came from outside, so it must not see the health body.
+    """
+    headers = list(scope.get("headers") or [])
+    if any(name.lower().startswith(b"cf-") for name, _value in headers):
+        return True
+    if hostname is None:
+        return False
+    for name, value in headers:
+        if name.lower() == b"host":
+            host = value.decode("latin-1").strip().lower().split(":", 1)[0]
+            if host == hostname:
+                return True
+    return False
+
+
 async def _send_json(send: Any, status: int, payload: Mapping[str, Any]) -> None:
     body = json.dumps(payload, sort_keys=True).encode()
     await send(
@@ -404,7 +424,7 @@ class GatewayApp:
         self._gateway = gateway
         self._authorize = authorize
 
-    async def __call__(self, scope: Mapping[str, Any], receive: Any, send: Any) -> None:
+    async def __call__(self, scope: MutableMapping[str, Any], receive: Any, send: Any) -> None:
         kind = scope["type"]
         if kind == "lifespan":
             # Children start before the inner app's startup completes, and stop after its shutdown.
@@ -412,6 +432,11 @@ class GatewayApp:
                 await self._inner(scope, receive, send)
             return
         if kind == "http" and scope["method"] == "GET" and scope["path"] == HEALTH_PATH:
+            # Health is for local operators only. A request that came through the tunnel is
+            # answered as if the route did not exist (FR-7, FR-16).
+            if _came_through_tunnel(scope, self._gateway.config.server.hostname):
+                await _send_json(send, 404, {"error": "not_found"})
+                return
             await _send_json(send, 200, self._gateway.health())
             return
         # Start the clock before authorization, so duration covers the Access check too.
@@ -512,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO)
     try:
         config = load_config(args.config)
+        check_startup_secrets(args.config, config)  # FR-16: refuse loose secret files
         asyncio.run(serve(config))
     except ConfigError as exc:
         sys.stderr.write(f"cisternal-gateway: {exc}\n")

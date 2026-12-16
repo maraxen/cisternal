@@ -1,0 +1,56 @@
+# Phase-1 myxcel profile for the remote tool host (spec 261216_remote-tool-host, FR-14).
+#
+# This file is a fragment of gateway.toml. It carries the top-level `remotes` list and one
+# [[plugins]] table. The owner's gateway.toml supplies [server], [access] and [secrets] with real
+# values (see the runbook, .praxia/docs/reference/261216_titanix-tool-host-runbook.md).
+#
+# Exactly four tools are served. Nothing else from myxcel is listed here, and the gateway's
+# built-in deny list (deny.py) refuses any attempt to add one.
+
+remotes = ["engaging"]
+
+[[plugins]]
+name = "myxcel"
+# The child is started as a stdio MCP server (FR-3). `myxcel serve --remote-mode` turns on the
+# ssh shim, the cluster check and the outage record (FR-8 to FR-13).
+command = "myxcel"
+args = ["serve", "--remote-mode"]
+# Minimum myxcel release that contains remote mode (Tasks 4 and 5): the release after 0.3.0.
+# Recorded, not enforced at start-up. The runbook checks it with `myxcel --version`.
+min_version = "0.4.0"
+
+[[plugins.tools]]
+name = "cluster_status"
+risk = "read"
+[plugins.tools.args.remote]
+type = "string"
+remote = true
+required = true
+
+[[plugins.tools]]
+name = "maintenance_schedule"
+risk = "read"
+
+[[plugins.tools]]
+name = "queue"
+risk = "cluster_read"
+[plugins.tools.args.remote]
+type = "string"
+remote = true
+required = true
+
+[[plugins.tools]]
+name = "job_status"
+risk = "cluster_read"
+[plugins.tools.args.remote]
+type = "string"
+remote = true
+required = true
+[plugins.tools.args.slurm_id]
+type = "string"
+# Digits only, one to ten. Array task ids such as 123_4 are refused in phase 1 (N2):
+# Python's int("123_4") silently returns 1234.
+pattern = "^[0-9]{1,10}$"
+required = true
+[plugins.tools.args.include_tasks]
+type = "boolean"

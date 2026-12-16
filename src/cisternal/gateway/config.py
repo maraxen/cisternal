@@ -19,6 +19,7 @@ LOOPBACK_HOST = "127.0.0.1"
 MAX_SOCKET_PATH_BYTES = 103
 
 _PLUGIN_NAME = re.compile(r"[a-z][a-z0-9]*")
+_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _TOOL_NAME = re.compile(r"[a-z][a-z0-9_]*")
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _ARG_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -59,6 +60,18 @@ class PluginSpec:
     args: tuple[str, ...]
     env: Mapping[str, str]
     tools: tuple[ToolSpec, ...]
+    # Minimum version of the plugin the profile was written for. Recorded for the owner and the
+    # runbook; the gateway does not enforce it at start-up (Task 6).
+    min_version: str | None = None
+
+
+@dataclass(frozen=True)
+class SecretsSpec:
+    """Secret files the gateway checks at start-up (FR-16). Each is optional; a listed path must
+    be absolute. Only the mode is checked, never the contents."""
+
+    tunnel_token: Path | None = None
+    engaging_key: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +121,7 @@ class GatewayConfig:
     plugins: tuple[PluginSpec, ...]
     audit: AuditSpec = field(default_factory=AuditSpec)
     limits: LimitsSpec = field(default_factory=LimitsSpec)
+    secrets: SecretsSpec = field(default_factory=SecretsSpec)
 
     def served_names(self) -> dict[str, tuple[PluginSpec, ToolSpec]]:
         """Map each served (prefixed) tool name to its plugin and tool spec."""
@@ -136,6 +150,7 @@ def parse_config(data: Mapping[str, Any]) -> GatewayConfig:
     _check_unique_served_names(plugins)
     audit = _parse_audit(_table(data, "audit", "config"))
     limits = _parse_limits(_table(data, "limits", "config"))
+    secrets = _parse_secrets(_table(data, "secrets", "config"))
     return GatewayConfig(
         server=server,
         access=access,
@@ -143,7 +158,24 @@ def parse_config(data: Mapping[str, Any]) -> GatewayConfig:
         plugins=plugins,
         audit=audit,
         limits=limits,
+        secrets=secrets,
     )
+
+
+def _parse_secrets(raw: Mapping[str, Any]) -> SecretsSpec:
+    unknown = sorted(set(raw) - {"tunnel_token", "engaging_key"})
+    if unknown:
+        raise ConfigError(f"[secrets] has unknown keys {unknown}")
+    values: dict[str, Path | None] = {}
+    for key in ("tunnel_token", "engaging_key"):
+        value = raw.get(key)
+        if value is None:
+            values[key] = None
+            continue
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            raise ConfigError(f"[secrets] {key} must be an absolute path")
+        values[key] = Path(value)
+    return SecretsSpec(**values)
 
 
 def _parse_audit(raw: Mapping[str, Any]) -> AuditSpec:
@@ -310,6 +342,11 @@ def _parse_plugins(raw: Any, remotes: tuple[str, ...]) -> tuple[PluginSpec, ...]
             isinstance(k, str) and isinstance(v, str) for k, v in env.items()
         ):
             raise ConfigError(f"{where}: env must map strings to strings")
+        min_version = entry.get("min_version")
+        if min_version is not None and (
+            not isinstance(min_version, str) or not _VERSION.fullmatch(min_version)
+        ):
+            raise ConfigError(f"{where}: min_version must look like 1.2.3")
         plugins.append(
             PluginSpec(
                 name=name,
@@ -317,6 +354,7 @@ def _parse_plugins(raw: Any, remotes: tuple[str, ...]) -> tuple[PluginSpec, ...]
                 args=_str_tuple(entry.get("args", []), f"{where} args"),
                 env=dict(env),
                 tools=_parse_tools(entry.get("tools", []), where, remotes),
+                min_version=min_version,
             )
         )
     return tuple(plugins)

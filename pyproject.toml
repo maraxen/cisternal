@@ -82,6 +82,8 @@ where = ["src"]
 [tool.setuptools.package-data]
 "cisternal.assets" = ["data/*.toml"]
 "cisternal.shadow.ruling" = ["template.html"]
+# Gateway plugin profiles (FR-14) and systemd unit templates (FR-16), read with importlib.resources.
+"cisternal.gateway" = ["profiles/*.toml", "units/*.service"]
 # `cisternal plugin install` falls back to this when installed from a wheel;
 # regenerate with `cisternal assets snapshot --out src/cisternal/agent_plugin.json`.
 "cisternal" = ["agent_plugin.json"]
