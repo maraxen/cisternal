@@ -1,0 +1,39 @@
+"""Map a cisternal `RulingPacket` onto the doquet `ruling.v1` packet shape.
+
+doquet renders the ruling page. Its blind-mode guard refuses `is_probe` and
+`subject_key` on items (they would tell the owner which items are known-answer
+probes). cisternal resolves both from its local packet store by `item_id` at
+import time, so they are dropped here and never ship in the page.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from cisternal.shadow.ruling.packet import RulingPacket
+
+SCHEMA_VERSION = "ruling.v1"
+# Item keys the doquet blind guard refuses; the importer reads them from the local packet.
+_BLIND_ITEM_KEYS_DROPPED = ("is_probe", "subject_key")
+
+
+def _item(raw: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in raw.items() if k not in _BLIND_ITEM_KEYS_DROPPED}
+    # The channel stores rulings under client_id and writes item_id = client_id.
+    out["client_id"] = raw["item_id"]
+    return out
+
+
+def to_ruling_v1(packet: RulingPacket) -> dict[str, Any]:
+    """Return the packet as a blind, static `ruling.v1` document."""
+    payload: dict[str, Any] = json.loads(packet.to_json())
+    payload["items"] = [_item(it) for it in payload["items"]]
+    payload["sheet_items"] = [_item(it) for it in payload["sheet_items"]]
+    payload["schema_version"] = SCHEMA_VERSION
+    payload["epistemic_mode"] = "blind"
+    payload["shell_mode"] = "static"
+    return payload
+
+
+__all__ = ["SCHEMA_VERSION", "to_ruling_v1"]

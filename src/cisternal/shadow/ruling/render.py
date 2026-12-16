@@ -14,6 +14,9 @@ import re
 from dataclasses import replace
 from typing import Literal
 
+import doquet
+
+from cisternal.shadow.ruling.doquet_packet import to_ruling_v1
 from cisternal.shadow.ruling.packet import RulingPacket
 
 Mode = Literal["page", "sheet"]
@@ -36,20 +39,24 @@ def _template_text() -> str:
 
 
 def _embed_json(packet: RulingPacket, mode: Mode) -> str:
-    if mode == "page":
-        # Sheet-only items are text on the page; their SVG ships only in the sheet.
-        # Copy, do not mutate: the caller's packet keeps its SVG.
-        packet = replace(
-            packet,
-            sheet_items=[
-                replace(item, show={**item.show, "image_svg": None})
-                for item in packet.sheet_items
-            ],
-        )
     text = packet.to_json()
     for char, escape in _ESCAPES.items():
         text = text.replace(char, escape)
     return text
+
+
+def _render_page(packet: RulingPacket) -> str:
+    """The Artifact page, built through the doquet shell."""
+    # Sheet-only items are text on the page; their SVG ships only in the sheet.
+    # Copy, do not mutate: the caller's packet keeps its SVG.
+    packet = replace(
+        packet,
+        sheet_items=[
+            replace(item, show={**item.show, "image_svg": None})
+            for item in packet.sheet_items
+        ],
+    )
+    return doquet.standalone_page(to_ruling_v1(packet))
 
 
 def render(packet: RulingPacket, mode: Mode) -> str:
@@ -66,20 +73,16 @@ def render(packet: RulingPacket, mode: Mode) -> str:
     if mode not in ("page", "sheet"):
         raise ValueError(f"unknown ruling render mode {mode!r}")
 
-    text = _template_text()
     if mode == "page":
-        text = _SHEET_BLOCK.sub("", text)
-        text = _KEEP_PAGE.sub(lambda m: m.group(1), text)
-    else:
-        text = _PAGE_BLOCK.sub("", text)
-        text = _KEEP_SHEET.sub(lambda m: m.group(1), text)
+        return _render_page(packet)
+
+    text = _template_text()
+    text = _PAGE_BLOCK.sub("", text)
+    text = _KEEP_SHEET.sub(lambda m: m.group(1), text)
 
     # Packet last, so any placeholder text inside packet content is never expanded.
     text = text.replace("__MODE__", mode)
     text = text.replace("__PACKET__", _embed_json(packet, mode))
-    if mode == "page":
-        return text
-
     # The sheet opens as a local file, so it is a complete document (R11).
     text = text.replace('<div class="wrap">', '</head>\n<body>\n<div class="wrap">', 1)
     return _SHEET_HEAD + text + "\n</body>\n</html>\n"

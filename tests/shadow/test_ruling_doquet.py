@@ -1,0 +1,205 @@
+"""Page mode renders through doquet (ruling.v1); records still import cleanly.
+
+The fixture `fixtures/doquet_record.json` has the shape `ArtifactRulingChannel`
+writes (`doquet/src/ruling/ArtifactRulingChannel.ts`, record built at ~L398):
+`item_id = client_id`, plus `rev` and `epistemic_mode`, stored under doc id
+sha256(packet_id + U+001F + client_id)[:32] in the `cisternal_rulings` collection.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import socket
+from pathlib import Path
+from typing import Any
+
+import doquet
+import jsonschema
+import pytest
+
+from cisternal.shadow.ruling.doquet_packet import to_ruling_v1
+from cisternal.shadow.ruling.importer import import_labels
+from cisternal.shadow.ruling.packet import (
+    Origin,
+    PacketError,
+    RulingItem,
+    build_packet,
+)
+from cisternal.shadow.ruling.render import render
+
+FIXTURE = Path(__file__).parent / "fixtures" / "doquet_record.json"
+CURRENT = "f" * 64
+PAGE_URL = "https://claude.ai/artifact/test-ruling-page"
+_PACKET_TAG = re.compile(
+    r'<script type="application/json" id="mrx-ruling-packet">(.*?)</script>', re.S
+)
+
+
+def _item(key: str = "k1", *, show: dict[str, Any] | None = None, probe: bool = False) -> RulingItem:
+    return RulingItem(
+        item_id=f"feat|{key}",
+        feature="feat",
+        subject_key=key,
+        is_probe=probe,
+        inputs_sha256=CURRENT,
+        answer={"kind": "binary", "positive": "present", "negative": "absent"},
+        show=show if show is not None else {"text": f"text {key}", "image_svg": None},
+        adapter="cisternal.records",
+    )
+
+
+def _origin(records: Path) -> Origin:
+    return Origin(
+        host=socket.gethostname(),
+        store_kind="cisternal_records",
+        store_path=str(records.resolve()),
+        session_id="sess-1",
+        task_id="261215_ruling-cards-base",
+    )
+
+
+def _packet(tmp_path: Path, items: list[RulingItem] | None = None):  # noqa: ANN202
+    return build_packet(items or [_item("k1", probe=True), _item("k2")], _origin(tmp_path / "logs"))
+
+
+def _embedded(html: str) -> dict[str, Any]:
+    matches = _PACKET_TAG.findall(html)
+    assert len(matches) == 1
+    return json.loads(matches[0])
+
+
+def test_to_ruling_v1_validates_against_schema(tmp_path: Path) -> None:
+    packet = _packet(tmp_path)
+    schema = json.loads(Path(doquet.RULING_SCHEMA_PATH).read_text(encoding="utf-8"))
+    doc = to_ruling_v1(packet)
+    assert list(jsonschema.Draft202012Validator(schema).iter_errors(doc)) == []
+    assert doc["schema_version"] == "ruling.v1"
+    assert doc["epistemic_mode"] == "blind"
+    assert doc["shell_mode"] == "static"
+
+
+def test_forbidden_show_key_still_refused(tmp_path: Path) -> None:
+    bad = _item("k1", show={"text": "t", "verdict": True})
+    with pytest.raises(PacketError):
+        build_packet([bad], _origin(tmp_path))
+
+
+def test_render_page_uses_doquet_shell(tmp_path: Path) -> None:
+    packet = _packet(tmp_path)
+    html = render(packet, "page")
+    assert html.startswith("<!DOCTYPE html>")
+    assert html.count('id="mrx-ruling-packet"') == 1
+    assert _embedded(html)["packet_id"] == packet.packet_id
+
+
+def test_page_packet_omits_probe_and_subject_key(tmp_path: Path) -> None:
+    packet = _packet(tmp_path)
+    html = render(packet, "page")
+    assert '"is_probe"' not in html
+    assert '"subject_key"' not in html
+    doc = _embedded(html)
+    for item in [*doc["items"], *doc["sheet_items"]]:
+        assert "is_probe" not in item
+        assert "subject_key" not in item
+    # The local packet (what the importer reads) keeps them.
+    assert packet.items[0].is_probe is True
+    assert packet.items[0].subject_key == "k1"
+
+
+def test_sheet_items_svg_not_on_page_and_packet_unmutated(tmp_path: Path) -> None:
+    svg_item = _item("k3", show={"text": "t", "image_svg": "<svg xmlns='http://www.w3.org/2000/svg'/>"})
+    packet = _packet(tmp_path, [svg_item])
+    packet.sheet_items.append(svg_item)
+    doc = _embedded(render(packet, "page"))
+    assert doc["sheet_items"][0]["show"]["image_svg"] is None
+    assert packet.sheet_items[0].show["image_svg"] is not None
+
+
+def _write_channel_doc(out_dir: Path, record: dict[str, Any]) -> None:
+    coll = out_dir / "cisternal_rulings"
+    coll.mkdir(parents=True, exist_ok=True)
+    doc_id = hashlib.sha256(
+        f"{record['packet_id']}\u001f{record['client_id']}".encode()
+    ).hexdigest()[:32]
+    (coll / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _verdict(records: Path, key: str) -> None:
+    records.mkdir(parents=True, exist_ok=True)
+    rec = {
+        "name": "shadow.verdict",
+        "ts": 1.0,
+        "fields": {"feature": "feat", "subject_key": key, "verdict": True, "inputs_sha256": CURRENT},
+    }
+    with (records / "events.verdict.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+@pytest.fixture(autouse=True)
+def _no_pipeline_leak() -> Any:
+    from cisternal.telemetry.pipeline import shutdown_pipeline
+
+    shutdown_pipeline()
+    yield
+    shutdown_pipeline()
+
+
+def test_client_id_equals_item_id_on_page(tmp_path: Path) -> None:
+    doc = _embedded(render(_packet(tmp_path), "page"))
+    assert all(it["client_id"] == it["item_id"] for it in doc["items"])
+
+
+def test_doquet_channel_record_imports_cleanly(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _verdict(records, "k1")
+    packet = build_packet([_item("k1")], _origin(records))
+    record = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    record["packet_id"] = packet.packet_id
+    # Channel invariant: item_id == client_id == the page item's client_id.
+    page_item = _embedded(render(packet, "page"))["items"][0]
+    assert record["client_id"] == record["item_id"] == page_item["client_id"]
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert report.imported == ["feat|k1"]
+    labels = [
+        json.loads(line)["fields"]
+        for p in records.glob("events.*.jsonl")
+        for line in p.read_text(encoding="utf-8").splitlines()
+        if '"shadow.label"' in line
+    ]
+    assert len(labels) == 1
+    assert labels[0]["label_source"] == "owner_confirmed"
+    assert labels[0]["label"] is True
+
+
+def test_skipped_channel_record_is_not_labelled(tmp_path: Path) -> None:
+    """M-6: a skip arrives as `skipped: true` top-level AND `answer.skipped`.
+
+    The importer reads only `answer`; a skip has no `value`, so it is refused
+    as `bad_answer` and writes no label.
+    """
+    records = tmp_path / "logs"
+    _verdict(records, "k1")
+    packet = build_packet([_item("k1")], _origin(records))
+    record = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    record.update(packet_id=packet.packet_id, answer={"skipped": True}, skipped=True)
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.imported == []
+    assert report.refused == {"feat|k1": "bad_answer"}
+    assert not any(p.read_text() and '"shadow.label"' in p.read_text() for p in records.glob("events.*.jsonl"))
