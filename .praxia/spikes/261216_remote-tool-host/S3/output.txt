@@ -1,0 +1,4 @@
+socket_file_type=s
+ssh_rc=255
+ssh_line: Control socket connect(/tmp/tmp.bZoXbVkw3r/dead.sock): Connection refused
+opened_connection=no

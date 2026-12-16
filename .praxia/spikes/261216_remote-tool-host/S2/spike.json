@@ -1,0 +1,28 @@
+{
+  "prereg": {
+    "id": "S2",
+    "claims": {
+      "A2": "A FastMCP 4.0.10 gateway can proxy a stdio MCP child under a namespace, list only the allowlisted tools, and refuse a call to a tool outside the allowlist without running it."
+    },
+    "question": "With create_proxy + mount(namespace) + Visibility allowlist, does the gateway list only toy_safe_ping, serve it, refuse toy_danger_touch before the child runs it, and does myxcel's server carry the phase-1 tool names?",
+    "command": "/home/marielle/projects/myxcel/.venv/bin/python .praxia/spikes/261216_remote-tool-host/S2/probe.py",
+    "expect_if_true": "gateway_tools=['toy_safe_ping']; safe_ping_result='pong'; danger_call=refused ...; danger_marker_exists=False; myxcel_has[job_status]=True and myxcel_has[maintenance_schedule]=True.",
+    "expect_if_false": "gateway_tools lists toy_danger_touch, or danger_call=accepted, or danger_marker_exists=True, or the proxy fails to start the stdio child."
+  },
+  "result": {
+    "ran_at": "2026-12-16T17:35:19.568503+00:00",
+    "git_head": "8430261ee72012904a309c82f9e335df90a83495",
+    "exit_code": 0,
+    "timed_out": false,
+    "duration_s": 2.8581748008728027,
+    "output_sha256": "02f02977e76ba9ff5fa2f2c1725c5f7837da76bffa46495e08bd00d7f6e966a2",
+    "output_full_sha256": "02f02977e76ba9ff5fa2f2c1725c5f7837da76bffa46495e08bd00d7f6e966a2",
+    "output_bytes": 2964,
+    "output_truncated": false,
+    "prereg_sha256": "1f0a56ea7c8f1f22bd05a1aa568a352d88ec97038c14999ecd45eca752f3ffe9",
+    "probe_files": {
+      "toy_server.py": "f5c8bd8d8222ee4e4242eb6a85e3f4a1df3f4128acecb12af970f7c14e267a8b",
+      "probe.py": "e6ac901964f993ed607aeffa2b01a2592dd3c9cd276c80492aa5e78c1ea15980"
+    }
+  }
+}
