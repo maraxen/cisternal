@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import cyclopts
+import doquet
 
 from cisternal.shadow.mode_state import GateCheckError, check_mode_state
 from cisternal.shadow.resolution import ResolutionError, resolve_log_dir
@@ -339,7 +340,12 @@ def _write_ruling_html(packet_path: Path, out: Path, mode: Literal["page", "shee
         raise SystemExit(2) from exc
 
     out_path = out.resolve()
-    out_path.write_text(render(packet, mode), encoding="utf-8")
+    try:
+        html = render(packet, mode)
+    except (PacketError, doquet.PacketError) as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from exc
+    out_path.write_text(html, encoding="utf-8")
     summary = {
         "mode": mode,
         "html": str(out_path),

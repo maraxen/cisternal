@@ -25,6 +25,7 @@ from cisternal.shadow.ruling.packet import (
     Origin,
     PacketError,
     RulingItem,
+    RulingPacket,
     build_packet,
 )
 from cisternal.shadow.ruling.render import render
@@ -236,3 +237,44 @@ def test_blind_packet_with_nested_forbidden_key_still_refused(tmp_path: Path) ->
     packet = _packet(tmp_path, [bad])
     with pytest.raises(doquet.PacketError):
         render(packet, "page")
+
+
+def test_null_show_triage_meta_renders_blind(tmp_path: Path) -> None:
+    item = _item("k1", show={"text": "x", "triage_meta": None})
+    packet = _packet(tmp_path, [item])
+    html = render(packet, "page")
+    assert _embedded(html)["epistemic_mode"] == "blind"
+    # Check the items, not the whole packet: tmp_path (in origin.store_path) embeds the test name.
+    doc = _embedded(html)
+    assert "triage_meta" not in json.dumps([*doc["items"], *doc["sheet_items"]])
+    # The caller's packet keeps the explicit null; only the emitted copy drops it.
+    assert packet.items[0].show == {"text": "x", "triage_meta": None}
+
+
+def test_non_dict_triage_meta_refused(tmp_path: Path) -> None:
+    packet = _packet(tmp_path, [_item("k1", show={"text": "t", "triage_meta": "yes"})])
+    with pytest.raises(PacketError, match="invalid_triage_meta"):
+        to_ruling_v1(packet)
+
+
+def test_non_dict_show_is_not_triage(tmp_path: Path) -> None:
+    # RulingItem is a plain dataclass, so a non-dict show can be constructed
+    # directly; build_packet assumes a dict show and is bypassed here.
+    odd = RulingItem(
+        item_id="feat|k9",
+        feature="feat",
+        subject_key="k9",
+        is_probe=False,
+        inputs_sha256=CURRENT,
+        answer={"kind": "binary", "positive": "present", "negative": "absent"},
+        show="plain text",  # type: ignore[arg-type]
+        adapter="cisternal.records",
+    )
+    packet = RulingPacket(
+        packet_id="pkt_0000000000000000",
+        created_at="2026-12-16T00:00:00+00:00",
+        origin=_origin(tmp_path / "logs"),
+        items=[odd],
+        sheet_only=[],
+    )
+    assert to_ruling_v1(packet)["epistemic_mode"] == "blind"
