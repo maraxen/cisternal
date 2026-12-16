@@ -1,4 +1,4 @@
-"""FR-5 end to end: a real MCP session over loopback HTTP, two identities, one session.
+"""FR-5 end to end: real MCP requests over loopback HTTP, two identities, stateless (S6).
 
 The Access check is the production ``AccessAuthorizer`` on the in-memory key set from
 test_access_jwt.py. Calls go through the full ASGI app, so the identity the audit line records is
@@ -162,27 +162,31 @@ def test_two_identities_in_one_session_are_audited_separately(
             "params": {"name": "toy_safe_ping", "arguments": {}},
         }
 
+    async def handshake(token: str, user_agent: str) -> None:
+        # S6: the gateway runs stateless, so there is no session id to share or leak. Each
+        # identity initializes for itself, and every request carries only its own token.
+        status, resp, body = await _http(
+            port, initialize, headers=_auth_headers(token, user_agent, None)
+        )
+        assert status == 200, body
+        assert "mcp-session-id" not in resp
+        status, _, _ = await _http(
+            port, initialized, headers=_auth_headers(token, user_agent, None)
+        )
+        assert status in (200, 202)
+
     async def scenario() -> None:
         async with _serving(config, authorizer):
-            status, resp, body = await _http(
-                port, initialize, headers=_auth_headers(token_a, CLAUDE_UA, None)
-            )
-            assert status == 200, body
-            session = resp["mcp-session-id"]
-
-            status, _, _ = await _http(
-                port, initialized, headers=_auth_headers(token_a, CLAUDE_UA, session)
-            )
-            assert status in (200, 202)
-
+            await handshake(token_a, CLAUDE_UA)
             status, _, body = await _http(
-                port, call(2), headers=_auth_headers(token_a, CLAUDE_UA, session)
+                port, call(2), headers=_auth_headers(token_a, CLAUDE_UA, None)
             )
             assert status == 200 and b"pong" in body
 
-            # Same session, different allowed identity and a Gemini User-Agent.
+            # A second identity with a Gemini User-Agent, with no shared state from the first.
+            await handshake(token_b, GEMINI_UA)
             status, _, body = await _http(
-                port, call(3), headers=_auth_headers(token_b, GEMINI_UA, session)
+                port, call(3), headers=_auth_headers(token_b, GEMINI_UA, None)
             )
             assert status == 200 and b"pong" in body
 

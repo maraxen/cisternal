@@ -65,6 +65,13 @@ def test_restart_always(name: str) -> None:
     assert _values(unit, "Service", "Restart") == ["always"]
 
 
+def test_gateway_unit_does_not_loop_on_a_config_error() -> None:
+    # A config error exits 2 (server.py main). Restart=always would retry every few seconds, so
+    # exit status 2 is excluded from restarts. The runbook says how to start the unit again.
+    unit = _parse_unit(_unit_text(GATEWAY_UNIT))
+    assert _values(unit, "Service", "RestartPreventExitStatus") == ["2"]
+
+
 def test_gateway_unit_runs_serve_with_the_config_path() -> None:
     unit = _parse_unit(_unit_text(GATEWAY_UNIT))
     (exec_start,) = _values(unit, "Service", "ExecStart")

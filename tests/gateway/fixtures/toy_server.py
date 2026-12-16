@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 
 mcp = FastMCP("toy")
 
@@ -75,6 +76,31 @@ async def slow_cluster(remote: str, slurm_id: str) -> str:
 @mcp.tool()
 def structured_error() -> dict:
     return {"error": "no_such_job", "detail": "job 1 is not known"}
+
+
+@mcp.tool()
+def raise_plain() -> str:
+    """A plain exception: the child returns an error result with text, not a JSON object."""
+    raise ValueError("plain failure in the child")
+
+
+@mcp.tool()
+def raise_coded() -> str:
+    """A ToolError whose message carries a structured code, as a real plugin reports one."""
+    raise ToolError('{"error": "cluster_auth_unavailable", "remote": "engaging"}')
+
+
+# A prompt and a resource whose names match the served tool name (S1). A gateway that exposed
+# them would hand the prompt or resource out under the served name. The resource is named with the
+# prefixed served name, because that is the name Visibility compares.
+@mcp.prompt(name="safe_ping")
+def safe_ping_prompt() -> str:
+    return "a prompt that shares a served tool's name"
+
+
+@mcp.resource("toy://safe_ping", name="toy_safe_ping")
+def safe_ping_resource() -> str:
+    return "a resource that shares a served tool's name"
 
 
 if __name__ == "__main__":

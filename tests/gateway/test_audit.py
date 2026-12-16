@@ -42,6 +42,8 @@ TOOLS = [
     {"name": "slow", "risk": "read"},
     {"name": "slow_cluster", "risk": "cluster_read", "args": CLUSTER_ARGS},
     {"name": "echo", "risk": "cluster_read", "args": CLUSTER_ARGS},
+    {"name": "raise_plain", "risk": "read"},
+    {"name": "raise_coded", "risk": "read"},
 ]
 
 
@@ -60,6 +62,26 @@ def _gateway(
 
     gateway = Gateway(parse_config(config_dict), audit=AuditLog(log_path), **FAST_SUPERVISOR)
     return gateway, log_path
+
+
+def test_child_tool_that_raises_is_audited_as_tool_error_not_ok(tmp_path: Path) -> None:
+    # M1: a child tool that raises returns an error result (is_error) whose text is not a JSON
+    # object. It must never be audited ok. A structured code in the text is kept.
+    gateway, log_path = _gateway(tmp_path)
+
+    async def scenario() -> None:
+        async with gateway.running(), Client(gateway.mcp) as client:
+            with pytest.raises(ToolError):
+                await client.call_tool("toy_raise_plain", {})
+            with pytest.raises(ToolError):
+                await client.call_tool("toy_raise_coded", {})
+
+    asyncio.run(scenario())
+    lines = _read_lines(log_path)
+    assert [(line["outcome"], line["error"]) for line in lines] == [
+        ("tool_error", "unspecified"),
+        ("tool_error", "cluster_auth_unavailable"),
+    ]
 
 
 def test_ok_outcome_is_written(tmp_path: Path) -> None:

@@ -54,7 +54,11 @@ Do not start before the praxia ledger server's first deploy (D1).
 **Owner.** Run from your own terminal, with `sudo`.
 
 ```bash
-sudo useradd --system --create-home --home-dir /home/praxia-tools --shell /bin/bash praxia-tools
+# A normal account (no --system), so lingering and user units work. It is kept out of sudo and
+# docker, and its password is locked, so nobody can log in with a password. Enter it with
+# machinectl (see the rules), never with su.
+sudo useradd --create-home --home-dir /home/praxia-tools --shell /bin/bash praxia-tools
+sudo passwd -l praxia-tools
 sudo loginctl enable-linger praxia-tools
 sudo chmod 700 /home/praxia-tools
 ```
@@ -89,10 +93,21 @@ install -d -m 700 "$HOME/.config/cisternal-gateway" "$HOME/.config/myxcel" \
 chmod 700 "$HOME/.ssh"
 ```
 
-Install the tools at pinned versions:
+First, install `uv` for the account. Nothing else in this step works without it. Verify the
+installer's checksum, or download the pinned release by hand, as for cloudflared:
 
 ```bash
-uv tool install --python 3.13 "cisternal==<PINNED_VERSION>"
+curl -LsSf https://astral.sh/uv/install.sh -o "$HOME/uv-install.sh"   # read it, check its checksum
+sh "$HOME/uv-install.sh" && rm "$HOME/uv-install.sh"
+export PATH="$HOME/.local/bin:$PATH"                                   # or open a new shell
+uv --version                                                           # Expect: a version line
+```
+
+Install the tools at pinned versions. The gateway needs its extra, which pins the fastmcp and mcp
+versions it was checked against (`cisternal[gateway]`):
+
+```bash
+uv tool install --python 3.13 "cisternal[gateway]==<PINNED_VERSION>"
 uv tool install "myxcel==<PINNED_VERSION_0_4_0_OR_LATER>"
 ```
 
@@ -336,8 +351,17 @@ stat -c '%a %n' "$HOME/.config/cisternal-gateway/gateway.toml"   # 600
 "$HOME/.local/bin/cisternal-gateway" serve --config "$HOME/.config/cisternal-gateway/gateway.toml"
 ```
 
-**Expect:** the mode is `600`, and the start prints no `ConfigError` and no `loose` refusal. Stop the
-start with Ctrl-C. A loose file stops the start with exit code 2 and names the path (FR-16).
+**Expect:** the mode is `600`, and the start prints no `ConfigError`. Stop the start with Ctrl-C. A
+loose file stops the start with exit code 2, and the message reads `... is readable by group or
+others (mode 0644); make it owner-only with chmod 600`, naming the path and never the contents (FR-16).
+
+**After fixing any config error, restart the unit by hand.** The unit exits 2 on a config error and
+is not retried (`RestartPreventExitStatus=2`), so a restart is needed once the file is fixed:
+
+```bash
+systemctl --user reset-failed cisternal-gateway.service
+systemctl --user start cisternal-gateway.service
+```
 
 ## Step 11. Log in as the account and approve Duo (A16, A18)
 
@@ -399,8 +423,16 @@ route lists myxcel as `starting`, not `exited`:
 curl -sS --unix-socket "/run/user/$(id -u)/cisternal-gateway/gateway.sock" http://localhost/health
 ```
 
-**Expect:** both units `active (running)`, and the health JSON lists myxcel. Step 13 makes the first
-call and expects `running`.
+**Local check of the gateway's own rule.** A request to `/health` that carries the public Host must
+get a 404, while a plain local request gets the JSON. Both checks run on the socket, from the account:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' --unix-socket "/run/user/$(id -u)/cisternal-gateway/gateway.sock" \
+  -H "Host: tools.praxia.systems" http://localhost/health      # Expect: 404
+```
+
+**Expect:** both units `active (running)`, the public-Host check prints `404`, and the health JSON
+lists myxcel. Step 13 makes the first call and expects `running`.
 
 **Agent may** run the unit and secret-permission tests in the cisternal checkout. That is repo work,
 not work as the account:

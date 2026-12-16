@@ -18,10 +18,38 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
 
 from cisternal.gateway.config import ConfigError, parse_config
-from cisternal.gateway.server import make_server
+from cisternal.gateway.server import OwnerOnlyUnixServer, authorize_request, make_server
 from tests.gateway.helpers import FAST_SUPERVISOR, gateway_config_dict, toy_config
+
+
+def test_make_server_uses_the_owner_only_unix_server(short_dir: Path) -> None:
+    config = toy_config(server={"socket_path": str(short_dir / "run" / "gw.sock")})
+    server, _gateway = make_server(config, authorize=authorize_request)
+    assert isinstance(server, OwnerOnlyUnixServer)
+
+
+def test_unix_socket_is_reset_to_owner_only_after_uvicorn_startup(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # uvicorn's startup sets a unix socket to 0666 (uvicorn/server.py:164). The owner-only server
+    # sets it back to 0600 right after. A regular file stands in for the socket, so no bind here.
+    target = short_dir / "gw.sock"
+    target.write_text("")
+    os.chmod(target, 0o666)
+
+    async def fake_startup(self: Any, sockets: Any = None) -> None:
+        return None
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        return None
+
+    monkeypatch.setattr(uvicorn.Server, "startup", fake_startup)
+    server = OwnerOnlyUnixServer(uvicorn.Config(app, uds=str(target), lifespan="off"))
+    asyncio.run(server.startup())
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
 
 
 @pytest.fixture

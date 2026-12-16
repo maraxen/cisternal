@@ -107,10 +107,15 @@ class AuditSpec:
 
 @dataclass(frozen=True)
 class LimitsSpec:
-    """Concurrency caps (FR-6): calls in flight in total, and ``cluster_read`` calls per plugin."""
+    """Concurrency caps (FR-6) and the per-call timeout (S2).
+
+    ``call_timeout_s`` bounds one child call. A wedged child is not dead, so without it a slot
+    would stay taken until a restart.
+    """
 
     max_in_flight: int = 4
     cluster_read_per_plugin: int = 1
+    call_timeout_s: int = 90
 
 
 @dataclass(frozen=True)
@@ -191,7 +196,7 @@ def _parse_audit(raw: Mapping[str, Any]) -> AuditSpec:
 
 
 def _parse_limits(raw: Mapping[str, Any]) -> LimitsSpec:
-    unknown = sorted(set(raw) - {"max_in_flight", "cluster_read_per_plugin"})
+    unknown = sorted(set(raw) - {"max_in_flight", "cluster_read_per_plugin", "call_timeout_s"})
     if unknown:
         raise ConfigError(f"[limits] has unknown keys {unknown}")
     defaults = LimitsSpec()
@@ -200,6 +205,7 @@ def _parse_limits(raw: Mapping[str, Any]) -> LimitsSpec:
         cluster_read_per_plugin=_positive_int(
             raw, "cluster_read_per_plugin", defaults.cluster_read_per_plugin
         ),
+        call_timeout_s=_positive_int(raw, "call_timeout_s", defaults.call_timeout_s),
     )
 
 
@@ -269,7 +275,8 @@ def _parse_access(raw: Mapping[str, Any]) -> AccessSpec:
         raise ConfigError(f"[access] has unknown keys {unknown}")
     team_domain = _optional_str(raw, "team_domain", "[access]")
     if team_domain is not None:
-        normalize_hostname(team_domain, "[access] team_domain")
+        # Keep the normalised value: the issuer and the certificate URL are built from it.
+        team_domain = normalize_hostname(team_domain, "[access] team_domain")
     audience = _optional_str(raw, "audience", "[access]")
     if audience is not None and (not audience or any(c.isspace() for c in audience)):
         raise ConfigError("[access] audience must be a non-empty string with no whitespace")

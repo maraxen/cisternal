@@ -299,6 +299,29 @@ def test_malformed_header(verifier, token: str) -> None:
     assert refused_reason(verifier, headers(token=token)) == "malformed_jwt_header"
 
 
+def test_deeply_nested_header_is_malformed_not_a_crash(verifier) -> None:
+    # json.loads raises RecursionError on this; it must be a 401 refusal, not an uncaught 500.
+    deep = b'{"alg":"RS256","kid":"test-key-1","a":' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+    token = f"{_b64(deep)}.{_b64(b'{}')}.c2ln"
+    assert refused_reason(verifier, headers(token=token)) == "malformed_jwt_header"
+
+
+def test_team_domain_is_normalised_for_issuer_and_certs() -> None:
+    # config.py:271 once validated the team domain and kept the raw value. A wrong-case or padded
+    # domain then built the wrong issuer and certificate URL. Both must use the normalised form.
+    raw = {
+        "server": {"host": "127.0.0.1", "port": 8765, "hostname": HOSTNAME},
+        "access": {
+            "team_domain": "  Praxia-Test.CloudflareAccess.com ",
+            "audience": AUDIENCE,
+            "allowed_emails": [ALLOWED_EMAIL],
+        },
+    }
+    config = parse_config(raw)
+    assert config.access.team_domain == "praxia-test.cloudflareaccess.com"
+    assert access_mod.jwks_url(config.access) == f"{ISSUER}/cdn-cgi/access/certs"
+
+
 # --- Signature and the required claims -----------------------------------------------------
 
 

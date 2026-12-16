@@ -1,9 +1,10 @@
 """Cloudflare Access JWT verification for the gateway, at parity with praxia-mcp-remote (FR-2).
 
 Reference: ``praxia/crates/praxia-mcp-remote/src/auth/access.rs`` (``verify_headers_at``,
-``validate_claims``) and ``cache.rs``. Every refusal carries the reference's reason string. The
-reason goes to the debug log only; the HTTP body is a constant per status, so a client never sees
-which check failed.
+``validate_claims``) and ``cache.rs``. Every refusal carries the reference's reason name where the reference has one. Some reason strings differ from the
+reference, and the differences are stricter checks or diagnostic only (exp and nbf reason strings,
+``isspace`` for whitespace, base64 alphabet and padding). The reason goes to the debug log only;
+the HTTP body is a constant per status, so a client never sees which check failed.
 
 Order of checks, as in the reference:
 
@@ -143,6 +144,10 @@ def _b64url_json_object(segment: str) -> dict[str, Any]:
         raw = base64.b64decode(padded.replace("-", "+").replace("_", "/"), validate=True)
         value = json.loads(raw)
     except (binascii.Error, ValueError):
+        raise AccessRefused("malformed_jwt_header") from None
+    except RecursionError:
+        # json.loads recurses on nested arrays and objects; a deep header must be a refusal, not
+        # an uncaught 500.
         raise AccessRefused("malformed_jwt_header") from None
     if not isinstance(value, dict):
         raise AccessRefused("malformed_jwt_header")

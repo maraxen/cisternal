@@ -95,6 +95,8 @@ def test_health_route_is_gated_only_by_method_and_path() -> None:
         status, _payload, _raw = await asgi_request(app, "GET", "/health/extra")
         assert status == 401
 
+    asyncio.run(scenario())
+
 
 async def _health_with_headers(app: Any, headers: list[tuple[bytes, bytes]]) -> int:
     scope = {
@@ -153,7 +155,5 @@ def test_health_without_a_configured_hostname_still_refuses_cf_headers() -> None
         assert await _health_with_headers(app, [(b"host", b"127.0.0.1")]) == 200
         headers = [(b"host", b"127.0.0.1"), (b"cf-ray", b"abc")]
         assert await _health_with_headers(app, headers) == 404
-
-    asyncio.run(scenario())
 
     asyncio.run(scenario())

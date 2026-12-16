@@ -199,6 +199,10 @@ def test_failing_child_call_does_not_leak_a_slot(tmp_path: Path) -> None:
         {"cluster_read_per_plugin": 0},
         {"cluster_read_per_plugin": 1.5},
         {"unknown_key": 2},
+        {"call_timeout_s": 0},
+        {"call_timeout_s": "90"},
+        {"call_timeout_s": True},
+        {"call_timeout_s": 1.5},
     ],
 )
 def test_bad_limits_are_refused_at_load(limits: dict) -> None:
@@ -212,3 +216,47 @@ def test_defaults_are_four_and_one() -> None:
     config = parse_config(gateway_config_dict())
     assert config.limits.max_in_flight == 4
     assert config.limits.cluster_read_per_plugin == 1
+
+
+def test_default_call_timeout_is_ninety_seconds() -> None:
+    assert parse_config(gateway_config_dict()).limits.call_timeout_s == 90
+
+
+def test_child_call_that_hangs_times_out_with_a_structured_error(tmp_path: Path) -> None:
+    # S2: a wedged child keeps its process alive, so only a timeout frees the slot.
+    gateway, log_path = _gateway(
+        tmp_path, env={"S2_SLOW_SECONDS": "5"}, limits={"call_timeout_s": 1}
+    )
+
+    async def scenario() -> None:
+        async with gateway.running(), Client(gateway.mcp) as client:
+            with pytest.raises(ToolError) as info:
+                await client.call_tool("toy_slow", {})
+            payload = _error_payload(info.value)
+            assert payload["error"] == "timeout"
+            assert payload["tool"] == "toy_slow"
+            assert payload["retry_after_s"] >= 1
+
+    asyncio.run(scenario())
+    (line,) = _lines(log_path)
+    assert (line["outcome"], line["error"]) == ("child_failed", "timeout")
+
+
+def test_timed_out_call_frees_the_cluster_read_slot(tmp_path: Path) -> None:
+    # The one cluster_read slot of the plugin must be free again after a timeout. A second
+    # cluster_read call must reach the child (and time out too), not get rate_limited.
+    gateway, log_path = _gateway(
+        tmp_path, env={"S2_SLOW_SECONDS": "5"}, limits={"call_timeout_s": 1}
+    )
+
+    async def scenario() -> None:
+        async with gateway.running(), Client(gateway.mcp) as client:
+            for _ in range(2):
+                with pytest.raises(ToolError) as info:
+                    await client.call_tool(
+                        "toy_slow_cluster", {"remote": "engaging", "slurm_id": "1"}
+                    )
+                assert _error_payload(info.value)["error"] == "timeout"
+
+    asyncio.run(scenario())
+    assert [line["error"] for line in _lines(log_path)] == ["timeout", "timeout"]

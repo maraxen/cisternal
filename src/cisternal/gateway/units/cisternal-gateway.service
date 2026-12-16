@@ -7,8 +7,6 @@
 
 [Unit]
 Description=cisternal tool gateway (shared MCP tools behind Cloudflare Access)
-Wants=network-online.target
-After=network-online.target
 
 [Service]
 Type=simple
@@ -16,9 +14,12 @@ ExecStart=%h/.local/bin/cisternal-gateway serve --config %h/.config/cisternal-ga
 # A user manager's default PATH does not include ~/.local/bin. The myxcel child is started by name
 # and inherits this PATH (children.py), so it must be set here.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Restart after any exit, including a refused start, so a crash never leaves the tools down
-# silently. Clients get 401/503 from the gateway while it is down.
+# Restart after any exit, so a crash never leaves the tools down silently. Clients get 401/503
+# from the gateway while it is down. The one exception is a config or start-up refusal, which
+# exits 2 (server.py main): that is not retried, because retrying cannot succeed until the owner
+# fixes the file. The runbook says how to start the unit again after the fix.
 Restart=always
+RestartPreventExitStatus=2
 RestartSec=5
 # Files the gateway writes (the socket directory, the audit log) are owner-only.
 UMask=0077

@@ -53,7 +53,8 @@ from cisternal.gateway.config import (
     load_config,
     require_access,
 )
-from cisternal.gateway.limits import ConcurrencyLimiter, RateLimited
+from cisternal.gateway.compat import require_private_api
+from cisternal.gateway.limits import RETRY_AFTER_S, ConcurrencyLimiter, RateLimited
 from cisternal.gateway.perms import check_startup_secrets
 
 logger = logging.getLogger(__name__)
@@ -125,7 +126,9 @@ class Gateway:
             proxy = create_proxy(self.supervisors[plugin.name].transport, mode="auto")
             mcp.mount(proxy, namespace=plugin.name)
         mcp.add_transform(Visibility(False, match_all=True))
-        mcp.add_transform(Visibility(True, names=set(self.served)))
+        # Only tools are enabled. Prompts and resources are not served (S1), so a child prompt or
+        # resource whose name matches a served tool stays hidden.
+        mcp.add_transform(Visibility(True, names=set(self.served), components={"tool"}))
         mcp.add_middleware(_CallGuard(self))
         return mcp
 
@@ -233,7 +236,15 @@ class _CallGuard(Middleware):
         try:
             with gateway.limiter.slot(plugin.name, tool.risk):
                 try:
-                    result = await call_next(context)
+                    async with asyncio.timeout(gateway.config.limits.call_timeout_s):
+                        result = await call_next(context)
+                except TimeoutError:
+                    # S2: a wedged child is alive, so only this timeout frees the slot. The
+                    # with-block exits with the error, which releases the slot.
+                    audit("child_failed", "timeout")
+                    raise ToolError(
+                        _error("timeout", tool=name, retry_after_s=RETRY_AFTER_S)
+                    ) from None
                 except asyncio.CancelledError:
                     # A client disconnect cancels the call. It is a BaseException, so the branch
                     # below would miss it: write the one line here, then let the cancel go on.
@@ -262,6 +273,28 @@ class _CallGuard(Middleware):
         else:
             audit("tool_error", code)
         return result
+
+    # S1: the gateway serves tools only. Visibility already hides prompts and resources; these
+    # hooks are the second guard. List calls answer empty, and get or read calls are refused.
+    async def on_list_prompts(self, context: Any, call_next: Any) -> list:
+        del context, call_next
+        return []
+
+    async def on_list_resources(self, context: Any, call_next: Any) -> list:
+        del context, call_next
+        return []
+
+    async def on_list_resource_templates(self, context: Any, call_next: Any) -> list:
+        del context, call_next
+        return []
+
+    async def on_get_prompt(self, context: Any, call_next: Any) -> Any:
+        del context, call_next
+        raise ToolError("Not served: the gateway serves tools only")
+
+    async def on_read_resource(self, context: Any, call_next: Any) -> Any:
+        del context, call_next
+        raise ToolError("Not served: the gateway serves tools only")
 
 
 def _gate_passes(supervisor: ChildSupervisor) -> bool:
@@ -311,6 +344,27 @@ def _json_error_code(text: str) -> str | None:
 
 
 def _result_error(result: Any) -> str | None:
+    """The outcome code for a child result: its ``error`` field, or the error of a raised tool.
+
+    A child tool that raises returns an error result (``is_error``) whose text is not a JSON
+    object, so the field check alone would audit it ok (M1). Such a result is ``unspecified``
+    unless its text carries a JSON ``error`` code.
+    """
+    code = _payload_error(result)
+    if code is not None:
+        return code
+    if getattr(result, "is_error", False) is True:
+        for block in getattr(result, "content", None) or []:
+            text = getattr(block, "text", None)
+            if text:
+                found = _json_error_code(text)
+                if found is not None:
+                    return found
+        return "unspecified"
+    return None
+
+
+def _payload_error(result: Any) -> str | None:
     """The ``error`` code of a child result, or None when it carries no error field.
 
     A result carries an error when its structured content or a JSON text block has an ``error``
@@ -466,8 +520,13 @@ class GatewayApp:
 def build_app(gateway: Gateway, *, authorize: AuthorizeHook = authorize_request) -> GatewayApp:
     # FastMCP's own Host/Origin guard is off, set explicitly so an environment variable cannot
     # turn it on or off. The Access Host check in Task 2 (FR-2) is the guard that matters here.
+    # Stateless (S6): no session id is issued, so there is no session to share between callers or
+    # to leak. The Access identity is checked on every request, and each request carries its own.
     inner = gateway.mcp.http_app(
-        path=MCP_PATH, transport="streamable-http", host_origin_protection=False
+        path=MCP_PATH,
+        transport="streamable-http",
+        host_origin_protection=False,
+        stateless_http=True,
     )
     return GatewayApp(inner, gateway, authorize)
 
@@ -492,6 +551,17 @@ def default_authorizer(config: GatewayConfig) -> AuthorizeHook:
     return build_access_authorizer(config)
 
 
+class OwnerOnlyUnixServer(uvicorn.Server):
+    """uvicorn's startup sets a unix socket to 0666 (uvicorn/server.py:164). The directory is
+    0700, but the socket itself should not be wider than its owner, so reset it to 0600 right
+    after uvicorn creates it."""
+
+    async def startup(self, sockets: Any = None) -> None:
+        await super().startup(sockets=sockets)
+        if self.config.uds is not None:
+            os.chmod(self.config.uds, 0o600)
+
+
 def make_server(
     config: GatewayConfig,
     *,
@@ -514,6 +584,8 @@ def make_server(
         uv_config = uvicorn.Config(app, uds=str(listen.socket_path), lifespan="on")
     else:
         uv_config = uvicorn.Config(app, host=LOOPBACK_HOST, port=listen.port or 0, lifespan="on")
+    if listen.socket_path is not None:
+        return OwnerOnlyUnixServer(uv_config), gateway
     return uvicorn.Server(uv_config), gateway
 
 
@@ -536,6 +608,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     try:
+        require_private_api()  # S3: refuse to start on a fastmcp or mcp that lacks what we read
         config = load_config(args.config)
         check_startup_secrets(args.config, config)  # FR-16: refuse loose secret files
         asyncio.run(serve(config))
