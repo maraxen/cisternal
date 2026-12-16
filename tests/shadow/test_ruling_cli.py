@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import json
 import socket
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 import cisternal.shadow.ruling.adapters as adapters_mod
 from cisternal.cli import app
-from cisternal.shadow.ruling.packet import RulingItem, load_packet
+from cisternal.shadow.ruling.packet import Origin, RulingItem, build_packet, load_packet
 
 
 def _item(i: int, *, probe: bool = False) -> RulingItem:
@@ -152,3 +153,32 @@ def test_packet_cli_unknown_adapter(
     assert exit_info.value.code == 2
     assert not out.exists()
     assert "no-such-adapter" in capsys.readouterr().err
+
+
+def test_cli_page_mixed_packet_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    triage = replace(
+        _item(0), show={"text": "t0", "triage_meta": {"batch_kind": "ack"}}
+    )
+    packet = build_packet(
+        [triage, _item(1)],
+        Origin(
+            host=socket.gethostname(),
+            store_kind="cisternal_records",
+            store_path=str(tmp_path / "store"),
+            session_id="sess-1",
+            task_id="261215_ruling-cards-base",
+        ),
+    )
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json() + "\n", encoding="utf-8")
+    out = tmp_path / "ruling_page.html"
+
+    with pytest.raises(SystemExit) as exit_info:
+        app(["shadow", "page", "--packet", str(packet_path), "--out", str(out)])
+    assert exit_info.value.code == 2
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert "mixed_epistemic_mode" in err
+    assert "Traceback" not in err
