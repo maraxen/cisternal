@@ -182,11 +182,11 @@ def test_doquet_channel_record_imports_cleanly(tmp_path: Path) -> None:
     assert labels[0]["label"] is True
 
 
-def test_skipped_channel_record_is_not_labelled(tmp_path: Path) -> None:
+def test_skipped_channel_record_is_deferred_not_refused(tmp_path: Path) -> None:
     """M-6: a skip arrives as `skipped: true` top-level AND `answer.skipped`.
 
-    The importer reads only `answer`; a skip has no `value`, so it is refused
-    as `bad_answer` and writes no label.
+    An owner skip means "not ruled yet": the item is deferred (not refused),
+    stays open, and writes no label.
     """
     records = tmp_path / "logs"
     _verdict(records, "k1")
@@ -202,7 +202,9 @@ def test_skipped_channel_record_is_not_labelled(tmp_path: Path) -> None:
     )
 
     assert report.imported == []
-    assert report.refused == {"feat|k1": "bad_answer"}
+    assert report.deferred == ["feat|k1"]
+    assert report.still_open == ["feat|k1"]
+    assert report.refused == {}
     assert not any(p.read_text() and '"shadow.label"' in p.read_text() for p in records.glob("events.*.jsonl"))
 
 

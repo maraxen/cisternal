@@ -182,3 +182,48 @@ def test_cli_page_mixed_packet_exits_2(
     err = capsys.readouterr().err
     assert "mixed_epistemic_mode" in err
     assert "Traceback" not in err
+
+
+def test_cli_import_owner_skip_exits_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records = tmp_path / "logs"
+    packet = build_packet(
+        [_item(0)],
+        Origin(
+            host=socket.gethostname(),
+            store_kind="cisternal_records",
+            store_path=str(records.resolve()),
+            session_id="sess-1",
+            task_id="261215_ruling-cards-base",
+        ),
+    )
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json() + "\n", encoding="utf-8")
+    source = tmp_path / "page"
+    target = source / "cisternal_rulings"
+    target.mkdir(parents=True)
+    doc = {
+        "item_id": "feat|k0",
+        "answer": {"skipped": True},
+        "skipped": True,
+        "packet_id": packet.packet_id,
+        "rev": 1,
+        "viewer_id": "viewer-1",
+        "ruled_at": "2026-11-24T10:00:00+00:00",
+    }
+    (target / "doc0.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exit_info:
+        app(
+            [
+                "shadow", "import-labels", str(source),
+                "--packet", str(packet_path),
+                "--records-dir", str(records),
+                "--page-url", "https://claude.ai/artifact/test-ruling-page",
+            ]
+        )
+    assert exit_info.value.code == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["deferred"] == ["feat|k0"]
+    assert printed["refused"] == {}

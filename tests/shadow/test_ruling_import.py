@@ -799,3 +799,108 @@ def test_merged_report_counts_across_adapters(
     }
     assert report.still_open == ["tagfeat|u1", "tagfeat|o1"]
     assert len(calls) == 1
+
+
+def _write_skip_doc(source: Path, doc_id: str, item_id: str) -> None:
+    """A page document for an owner skip: `answer.skipped` and top-level skipped."""
+    target = source / "cisternal_rulings"
+    target.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "item_id": item_id,
+        "answer": {"skipped": True},
+        "skipped": True,
+        "packet_id": PACKET_ID,
+        "rev": 1,
+        "viewer_id": "viewer-1",
+        "ruled_at": "2026-11-24T10:00:00+00:00",
+    }
+    (target / f"{doc_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_page_owner_skip_is_deferred_not_refused(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet = _packet(records, items=[_item("k1"), _item("k2")])
+    source = tmp_path / "page"
+    _write_page_doc(source, "doc1", item_id="feat|k1", value="present")
+    _write_skip_doc(source, "doc2", "feat|k2")
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.imported == ["feat|k1"]
+    assert report.deferred == ["feat|k2"]
+    assert "feat|k2" in report.still_open
+    assert report.refused == {}
+    labels = _labels(records)
+    assert [label["subject_key"] for label in labels] == ["k1"]
+
+
+def test_sheet_owner_skip_is_deferred(tmp_path: Path) -> None:
+    # The sheet reader passes `answer` through unchanged, so a skip survives it.
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet = _packet(records, items=[_item("k1"), _item("k2")])
+    sheet = tmp_path / "labels.json"
+    sheet.write_text(
+        json.dumps(
+            {
+                "packet_id": PACKET_ID,
+                "rulings": [
+                    {
+                        "item_id": "feat|k1",
+                        "answer": {"value": "absent"},
+                        "rewrite": None,
+                        "viewer_id": None,
+                        "ruled_at": "2026-11-24T10:00:00+00:00",
+                        "doc_version": None,
+                        "source_path": "sheet",
+                    },
+                    {
+                        "item_id": "feat|k2",
+                        "answer": {"skipped": True},
+                        "rewrite": None,
+                        "viewer_id": None,
+                        "ruled_at": "2026-11-24T10:00:00+00:00",
+                        "doc_version": None,
+                        "source_path": "sheet",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = import_labels(
+        sheet, packet, confirm_owner=True, labels_out=None, records_dir=records,
+    )
+
+    assert report.imported == ["feat|k1"]
+    assert report.deferred == ["feat|k2"]
+    assert "feat|k2" in report.still_open
+    assert report.refused == {}
+
+
+def test_labels_out_excludes_owner_skip(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet = _packet(records, items=[_item("k1"), _item("k2")])
+    source = tmp_path / "page"
+    _write_page_doc(source, "doc1", item_id="feat|k1", value="present")
+    _write_skip_doc(source, "doc2", "feat|k2")
+    labels_out = tmp_path / "labels_out.jsonl"
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=labels_out, records_dir=None,
+        page_url=PAGE_URL,
+    )
+
+    assert report.deferred == ["feat|k2"]
+    assert report.refused == {}
+    written = [json.loads(line)["fields"] for line in labels_out.read_text(encoding="utf-8").splitlines()]
+    assert [fields["subject_key"] for fields in written] == ["k1"]

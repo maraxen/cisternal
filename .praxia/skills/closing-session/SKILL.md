@@ -52,7 +52,7 @@ Run at the next pickup in an **interactive** Claude Code session. Publish and im
    `ArtifactData list` on collection `cisternal_rulings` with `out_dir=<dir>`.
 2. Import them, on the machine whose records the packet came from:
    `cisternal shadow import-labels <dir> --packet ruling_packet.json --page-url <artifact url>`
-3. Relay the report to the owner: imported, skipped, refused (with reasons), not_written, still_open.
+3. Relay the report to the owner: imported, skipped, refused (with reasons), deferred (owner skipped; still open), not_written, still_open.
    Exit 1 means something was refused or not written. Say so; do not treat it as success.
 4. Once imported, remove the page URL from the handoff `open_questions`.
 
