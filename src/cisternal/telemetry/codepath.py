@@ -6,6 +6,7 @@ Provides:
   flags, declared enum buckets, and deterministic presence bitmask) with zero
   raw string values, paths, URLs, or secrets (CH-6).
 - ``emit_tool_shape(...)``: lightweight emitter for ``mcp.tool_shape``.
+- ``emit_skill_opportunity(...)``: lightweight emitter for ``skill.opportunity``.
 
 All emitters follow the never-raise telemetry contract (C4/C5), return ``False``
 when the global pipeline is uninitialized (``get_pipeline() is None``), and
@@ -17,11 +18,38 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 import hashlib
-from typing import Any
+import os
+from pathlib import Path
+import re
+from typing import Any, Literal
 
 from cisternal.telemetry.pipeline import get_pipeline
 
 _PRESENCE_MASK_BITS = 52
+_PARAM_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+_VALID_SKILL_OPPORTUNITIES = frozenset({"hit", "miss"})
+
+
+def _resolve_cwd(cwd: str | Path | None) -> str:
+    """Resolve an explicit cwd path to str, falling back to os.getcwd()."""
+    return str(cwd) if cwd is not None else os.getcwd()
+
+
+def _coerce_param_names(params: Any) -> list[str] | None:
+    """Validate and coerce closed-domain parameter names only (CH-6)."""
+    if params is None or not isinstance(params, (list, tuple)):
+        return None
+    if len(params) == 0:
+        return []
+    cleaned: list[str] = []
+    for item in params:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if not name or not _PARAM_NAME_RE.fullmatch(name):
+            continue
+        cleaned.append(str(name))
+    return cleaned if cleaned else None
 
 
 def _presence_bitmask(present_keys: list[str]) -> int:
@@ -105,6 +133,7 @@ def codepath(
     regime: str | None = None,
     guard_class: str | None = None,
     provenance: str | None = None,
+    cwd: str | Path | None = None,
     **extra: Any,
 ) -> bool:
     """Emit a ``codepath.hit`` telemetry record if the pipeline is initialized.
@@ -118,6 +147,10 @@ def codepath(
         import cisternal
 
         fields: dict[str, Any] = {"codepath_id": codepath_id, **extra}
+        if cwd is not None:
+            fields["cwd"] = str(cwd)
+        else:
+            fields.setdefault("cwd", os.getcwd())
         if regime is not None:
             fields["regime"] = regime
         if guard_class is not None:
@@ -136,6 +169,11 @@ def emit_tool_shape(
     request_id: str,
     *,
     provenance: str | None = None,
+    cwd: str | Path | None = None,
+    parity_miss: bool | None = None,
+    missing_params: list[str] | tuple[str, ...] | None = None,
+    dropped_params: list[str] | tuple[str, ...] | None = None,
+    excess_spend: float | int | None = None,
 ) -> bool:
     """Emit a ``mcp.tool_shape`` telemetry record if the pipeline is initialized.
 
@@ -151,10 +189,66 @@ def emit_tool_shape(
             "tool": tool_name,
             "arg_shape": arg_shape,
             "request_id": request_id,
+            "cwd": _resolve_cwd(cwd),
         }
         if provenance is not None:
             fields["provenance"] = provenance
+        if parity_miss is not None:
+            fields["parity_miss"] = bool(parity_miss)
+        clean_missing = _coerce_param_names(missing_params)
+        if clean_missing is not None:
+            fields["missing_params"] = clean_missing
+        clean_dropped = _coerce_param_names(dropped_params)
+        if clean_dropped is not None:
+            fields["dropped_params"] = clean_dropped
+        if excess_spend is not None and not isinstance(excess_spend, bool):
+            fields["excess_spend"] = float(excess_spend)
         cisternal.emit_event("mcp.tool_shape", **fields)
+        return True
+    except Exception:
+        return False
+
+
+def emit_skill_opportunity(
+    skill: str,
+    *,
+    opportunity: Literal["hit", "miss"],
+    tool: str | None = None,
+    provenance: str | None = None,
+    cwd: str | Path | None = None,
+    excess_spend: float | int | None = None,
+) -> bool:
+    """Emit a ``skill.opportunity`` telemetry record if the pipeline is initialized.
+
+    Validates ``skill`` (non-empty string) and ``opportunity`` (``"hit"`` or
+    ``"miss"``) before checking the pipeline, raising ``ValueError`` on invalid
+    inputs. Returns ``False`` when ``get_pipeline() is None`` or emission fails.
+    """
+    if not isinstance(skill, str) or not skill.strip():
+        raise ValueError("skill must be a non-empty string")
+    if opportunity not in _VALID_SKILL_OPPORTUNITIES:
+        raise ValueError(
+            f"opportunity must be 'hit' or 'miss', got {opportunity!r}"
+        )
+
+    try:
+        if get_pipeline() is None:
+            return False
+
+        import cisternal
+
+        fields: dict[str, Any] = {
+            "skill": skill.strip(),
+            "skill_opportunity": opportunity,
+            "cwd": _resolve_cwd(cwd),
+        }
+        if tool is not None:
+            fields["tool"] = tool
+        if provenance is not None:
+            fields["provenance"] = provenance
+        if excess_spend is not None and not isinstance(excess_spend, bool):
+            fields["excess_spend"] = float(excess_spend)
+        cisternal.emit_event("skill.opportunity", **fields)
         return True
     except Exception:
         return False
@@ -163,5 +257,6 @@ def emit_tool_shape(
 __all__ = [
     "codepath",
     "compute_arg_shape",
+    "emit_skill_opportunity",
     "emit_tool_shape",
 ]

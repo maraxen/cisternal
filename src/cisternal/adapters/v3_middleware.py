@@ -45,6 +45,7 @@ from cisternal.telemetry.context import (
 )
 from cisternal.adapters.base import AdapterBase, DictEnvelopeAdapter
 from cisternal.adapters.workspace_middleware import WorkspaceContextMiddleware
+from cisternal.workspace import workspace_root_var
 
 
 def _session_id_from_meta(meta: Any) -> str | None:
@@ -88,6 +89,14 @@ def _resolve_session_id(context: MiddlewareContext) -> str | None:
                     return sid
 
     return os.environ.get("CISTERNAL_SESSION_ID", "").strip() or None
+
+
+def _resolve_cwd() -> str:
+    """Resolve active workspace root when bound, defaulting to os.getcwd()."""
+    ws_root = workspace_root_var.get()
+    if ws_root is not None:
+        return str(ws_root)
+    return os.getcwd()
 
 
 def _call_emit_start(
@@ -195,6 +204,8 @@ class CisternalMiddleware(Middleware):
             request_id = uuid.uuid4().hex
             session_id = _resolve_session_id(context)
 
+            cwd = _resolve_cwd()
+
             # Set mcp_request_id and session_id in context for this call
             token = mcp_request_id_var.set(request_id)
             session_token = session_id_var.set(session_id)
@@ -204,7 +215,7 @@ class CisternalMiddleware(Middleware):
                 # the tool call before it even starts -- safe because
                 # AdapterBase.emit_start guards its own emit_event() call.
                 _call_emit_start(adapter, tool_name, arg_keys, request_id, arg_shape)
-                emit_tool_shape(tool_name, arg_shape, request_id)
+                emit_tool_shape(tool_name, arg_shape, request_id, cwd=cwd)
                 t0 = time.monotonic_ns()
 
                 try:
