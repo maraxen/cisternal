@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from cisternal.shadow.ruling.packet import RulingPacket
+from cisternal.shadow.ruling.packet import PacketError, RulingPacket
 
 SCHEMA_VERSION = "ruling.v1"
 # Item keys the doquet blind guard refuses; the importer reads them from the local packet.
@@ -25,13 +25,29 @@ def _item(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _epistemic_mode(items: list[dict[str, Any]]) -> str:
+    """"triage" when every item carries a non-null `show.triage_meta`, "blind" when none does."""
+    flags = [
+        (it.get("show") or {}).get("triage_meta") is not None
+        for it in items
+    ]
+    if not flags or not any(flags):
+        return "blind"
+    if all(flags):
+        return "triage"
+    raise PacketError(
+        "mixed_epistemic_mode: some items carry show.triage_meta and some do not; "
+        "build separate packets"
+    )
+
+
 def to_ruling_v1(packet: RulingPacket) -> dict[str, Any]:
-    """Return the packet as a blind, static `ruling.v1` document."""
+    """Return the packet as a static `ruling.v1` document (blind, or triage when every item is triage)."""
     payload: dict[str, Any] = json.loads(packet.to_json())
     payload["items"] = [_item(it) for it in payload["items"]]
     payload["sheet_items"] = [_item(it) for it in payload["sheet_items"]]
     payload["schema_version"] = SCHEMA_VERSION
-    payload["epistemic_mode"] = "blind"
+    payload["epistemic_mode"] = _epistemic_mode([*payload["items"], *payload["sheet_items"]])
     payload["shell_mode"] = "static"
     return payload
 

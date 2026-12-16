@@ -22,8 +22,6 @@ from cisternal.shadow.ruling.packet import RulingPacket
 Mode = Literal["page", "sheet"]
 
 _PAGE_BLOCK = re.compile(r"/\*@page\*/.*?/\*@/page\*/", re.S)
-_SHEET_BLOCK = re.compile(r"/\*@sheet\*/.*?/\*@/sheet\*/", re.S)
-_KEEP_PAGE = re.compile(r"/\*@page\*/(.*?)/\*@/page\*/", re.S)
 _KEEP_SHEET = re.compile(r"/\*@sheet\*/(.*?)/\*@/sheet\*/", re.S)
 _ESCAPES = {"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"}
 _SHEET_HEAD = (
@@ -38,7 +36,7 @@ def _template_text() -> str:
     return resource.read_text(encoding="utf-8")
 
 
-def _embed_json(packet: RulingPacket, mode: Mode) -> str:
+def _embed_json(packet: RulingPacket) -> str:
     text = packet.to_json()
     for char, escape in _ESCAPES.items():
         text = text.replace(char, escape)
@@ -82,7 +80,7 @@ def render(packet: RulingPacket, mode: Mode) -> str:
 
     # Packet last, so any placeholder text inside packet content is never expanded.
     text = text.replace("__MODE__", mode)
-    text = text.replace("__PACKET__", _embed_json(packet, mode))
+    text = text.replace("__PACKET__", _embed_json(packet))
     # The sheet opens as a local file, so it is a complete document (R11).
     text = text.replace('<div class="wrap">', '</head>\n<body>\n<div class="wrap">', 1)
     return _SHEET_HEAD + text + "\n</body>\n</html>\n"

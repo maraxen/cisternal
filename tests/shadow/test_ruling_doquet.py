@@ -203,3 +203,36 @@ def test_skipped_channel_record_is_not_labelled(tmp_path: Path) -> None:
     assert report.imported == []
     assert report.refused == {"feat|k1": "bad_answer"}
     assert not any(p.read_text() and '"shadow.label"' in p.read_text() for p in records.glob("events.*.jsonl"))
+
+
+def _triage_item(key: str) -> RulingItem:
+    return _item(key, show={"text": f"t {key}", "triage_meta": {"batch_kind": "ack", "raw": {"source": "x"}}})
+
+
+def test_triage_packet_renders_in_triage_mode(tmp_path: Path) -> None:
+    packet = _packet(tmp_path, [_triage_item("k1"), _triage_item("k2")])
+    html = render(packet, "page")
+    doc = _embedded(html)
+    assert doc["epistemic_mode"] == "triage"
+    assert '"is_probe"' not in html
+    schema = json.loads(Path(doquet.RULING_SCHEMA_PATH).read_text(encoding="utf-8"))
+    assert list(jsonschema.Draft202012Validator(schema).iter_errors(doc)) == []
+
+
+def test_non_triage_packet_stays_blind(tmp_path: Path) -> None:
+    assert _embedded(render(_packet(tmp_path), "page"))["epistemic_mode"] == "blind"
+    empty = build_packet([], _origin(tmp_path / "logs"))
+    assert to_ruling_v1(empty)["epistemic_mode"] == "blind"
+
+
+def test_mixed_packet_is_refused(tmp_path: Path) -> None:
+    packet = _packet(tmp_path, [_triage_item("k1"), _item("k2")])
+    with pytest.raises(PacketError, match="mixed_epistemic_mode"):
+        to_ruling_v1(packet)
+
+
+def test_blind_packet_with_nested_forbidden_key_still_refused(tmp_path: Path) -> None:
+    bad = _item("k1", show={"text": "t", "extra": {"reason": "leak"}})
+    packet = _packet(tmp_path, [bad])
+    with pytest.raises(doquet.PacketError):
+        render(packet, "page")
