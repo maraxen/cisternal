@@ -215,11 +215,12 @@ wheels = [
 
 [[package]]
 name = "cisternal"
-version = "0.1.16"
+version = "0.1.17"
 source = { editable = "." }
 dependencies = [
     { name = "cisternal-core" },
     { name = "cyclopts" },
+    { name = "doquet" },
     { name = "fastmcp" },
     { name = "joserfc" },
     { name = "opentelemetry-api" },
@@ -241,6 +242,7 @@ otlp = [
 [package.dev-dependencies]
 dev = [
     { name = "cisternal-core", extra = ["stats"] },
+    { name = "jsonschema" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -256,6 +258,7 @@ dev = [
 requires-dist = [
     { name = "cisternal-core", editable = "packages/cisternal-core" },
     { name = "cyclopts", specifier = ">=4.18.0,<6" },
+    { name = "doquet", specifier = ">=0.1,<0.2" },
     { name = "fastmcp", specifier = ">=4" },
     { name = "fastmcp", marker = "extra == 'gateway'", specifier = ">=4.0.10,<4.1" },
     { name = "joserfc", specifier = ">=1.7.1" },
@@ -272,6 +275,7 @@ provides-extras = ["gateway", "otlp"]
 [package.metadata.requires-dev]
 dev = [
     { name = "cisternal-core", extras = ["stats"], editable = "packages/cisternal-core" },
+    { name = "jsonschema", specifier = ">=4.0" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.42.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.42.1" },
     { name = "opentelemetry-sdk", specifier = ">=1.42.1" },
@@ -479,6 +483,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e0/4d/f332313098c1de1b2d2ff91cf2674415cc7cddab2ca1b01ae29774bd5fdf/docstring_parser-0.18.0.tar.gz", hash = "sha256:292510982205c12b1248696f44959db3cdd1740237a968ea1e2e7a900eeb2015", size = 29341, upload-time = "2026-04-14T04:09:19.867Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a7/5f/ed01f9a3cdffbd5a008556fc7b2a08ddb1cc6ace7effa7340604b1d16699/docstring_parser-0.18.0-py3-none-any.whl", hash = "sha256:b3fcbed555c47d8479be0796ef7e19c2670d428d72e96da63f3a40122860374b", size = 22484, upload-time = "2026-04-14T04:09:18.638Z" },
+]
+
+[[package]]
+name = "doquet"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8a/8b/32e4b1586e687a46cbc76e0ad89f14bf9fd02f31199c401c3d22d52ba193/doquet-0.1.0.tar.gz", hash = "sha256:935ae78f4ffa7c50aa8f75e8ac46fa448367a2c4aa295a0cfe70f68f99da91a2", size = 530470, upload-time = "2026-12-15T21:08:55.614Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/59/03/1cccaf1dce525e18acbba888553930c7f5ec76f98bfe7bdc7401422a38c7/doquet-0.1.0-py3-none-any.whl", hash = "sha256:2b41f10c1e5d391c4adec5b1205b363151d0cf0fbaa6d3a21b20b96c577f4676", size = 535703, upload-time = "2026-12-15T21:08:54.081Z" },
 ]
 
 [[package]]

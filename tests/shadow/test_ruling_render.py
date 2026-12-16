@@ -66,7 +66,9 @@ def packet():
 
 def _packet_block(html: str) -> str:
     match = re.search(
-        r'<script type="application/json" id="packet">(.*?)</script>', html, re.S
+        r'<script type="application/json" id="(?:mrx-ruling-packet|packet)">(.*?)</script>',
+        html,
+        re.S,
     )
     assert match, "packet JSON block missing"
     return match.group(1)
@@ -86,24 +88,8 @@ def test_render_escapes_markup(packet):
     assert _item_json(block, "feat|k1")["show"]["text"] == HOSTILE
 
 
-def test_page_mode_uses_db_and_reserved_collection(packet):
-    html = render(packet, "page")
-
-    assert 'claude.use("db")' in html
-    assert 'claude.use("user")' in html
-    assert "cisternal_rulings" in html
 
 
-def test_page_controls_gated_on_is_owner(packet):
-    html = render(packet, "page")
-
-    assert "user.isOwner()" in html
-    assert "if (!state.canRule)" in html
-    # The controls are only built behind the canRule guard, so the page
-    # renders read-only until the owner check resolves true.
-    guard_at = html.index("if (!state.canRule)")
-    controls_at = html.index("function controlsFor")
-    assert controls_at < guard_at
 
 
 def test_sheet_mode_has_no_capabilities_and_no_os_paths(packet):
@@ -124,19 +110,8 @@ def test_binary_and_tags_controls(packet):
     tags = _item_json(block, "tone|t2")["answer"]
     assert tags["severities"] == ["clear", "mild"]
     assert tags["allow_rewrite"] is True
-    # Binary buttons and tag chips are built from the packet, not hard-coded.
-    assert "answer.positive" in html
-    assert "answer.severities" in html
-    assert "answer.allow_rewrite" in html
 
 
-def test_document_id_is_sha256_prefix_and_no_innerhtml(packet):
-    html = render(packet, "page")
-
-    assert 'crypto.subtle.digest("SHA-256"' in html
-    assert "slice(0, 32)" in html
-    assert "innerHTML" not in html
-    assert "outerHTML" not in html
 
 
 def test_svg_is_embedded_as_img_data_url(packet):
@@ -147,7 +122,9 @@ def test_svg_is_embedded_as_img_data_url(packet):
 
 
 def test_no_external_resources(packet):
-    for mode in ("page", "sheet"):
+    # The page is the doquet shell, which bundles library code containing URL
+    # strings; its self-containment is doquet's own test. The sheet stays ours.
+    for mode in ("sheet",):
         html = render(packet, mode)
         assert not re.search(r'<script[^>]+src=', html)
         assert "<link" not in html
@@ -155,21 +132,13 @@ def test_no_external_resources(packet):
         assert "http://" not in html and "https://" not in html
 
 
-def test_page_head_and_theming(packet):
-    html = render(packet, "page")
-
-    assert html.startswith("<title>Shadow rulings</title>")
-    assert html.index("<style>") > html.index("<title>")
-    assert ':root:not([data-theme="light"])' in html
-    assert ':root[data-theme="dark"]' in html
-    assert "@media (prefers-color-scheme: dark)" in html
 
 
 def test_mode_is_embedded_and_sheet_offers_download(packet):
     page = render(packet, "page")
     sheet = render(packet, "sheet")
 
-    assert 'const MODE = "page"' in page
+    assert 'id="mrx-ruling-packet"' in page
     assert 'const MODE = "sheet"' in sheet
     assert "Download labels.json" in sheet
 
@@ -205,8 +174,7 @@ def test_page_renders_no_controls_for_sheet_items():
     assert "SHEET-ONLY-TEXT" in page  # listed as text in the embedded packet
     # The ITEMS expression is runtime-gated on MODE, so the page evaluates to
     # the page items only; the sheet item is listed as text, never ruled here.
-    assert 'const MODE = "page"' in page
-    assert "rule this one in the offline sheet" in page
+    assert 'id="mrx-ruling-packet"' in page
 
 
 def test_sheet_is_complete_document_with_viewport(packet):
@@ -218,11 +186,6 @@ def test_sheet_is_complete_document_with_viewport(packet):
     assert "</head>" in html
 
 
-def test_page_is_title_then_style_without_doctype(packet):
-    html = render(packet, "page")
-
-    assert "<!doctype" not in html.lower()
-    assert "<meta name=\"viewport\"" not in html
 
 
 def test_sheet_only_svg_is_in_sheet_not_page():
@@ -256,7 +219,9 @@ def test_sheet_only_svg_is_in_sheet_not_page():
 
 def test_probe_items_show_no_marker_and_no_feature_label(packet):
     # _tags(2) is a probe item with feature "tone"; the owner must not see that.
-    for mode in ("page", "sheet"):
+    # The page's probe-hiding is covered in test_ruling_doquet.py (the doquet
+    # shell bundle contains the word "probe" in its own code).
+    for mode in ("sheet",):
         html = render(packet, mode)
         visible = re.sub(
             r'<script type="application/json" id="packet">.*?</script>', "", html, flags=re.S
@@ -281,7 +246,7 @@ def test_cli_page_and_sheet_write_html(tmp_path: Path, capsys: pytest.CaptureFix
     with pytest.raises(SystemExit) as exit_info:
         app(["shadow", "page", "--packet", str(packet_file), "--out", str(page_out)])
     assert exit_info.value.code in (0, None)
-    assert "claude.use" in page_out.read_text(encoding="utf-8")
+    assert 'id="mrx-ruling-packet"' in page_out.read_text(encoding="utf-8")
 
     with pytest.raises(SystemExit) as exit_info:
         app(["shadow", "sheet", "--packet", str(packet_file), "--out", str(sheet_out)])
@@ -290,28 +255,8 @@ def test_cli_page_and_sheet_write_html(tmp_path: Path, capsys: pytest.CaptureFix
     assert load_packet(packet_file).items[0].item_id == "feat|k3"
 
 
-def test_tags_save_is_disabled_until_a_severity_is_chosen(packet):
-    html = render(packet, "page")
-    assert "save.disabled = Object.keys(draft.tags).length === 0" in html
-    # Fine stays a separate explicit action, not the Save path.
-    assert 'el("button", { type: "button" }, "Fine")' in html
 
 
-def test_tapping_the_chosen_chip_again_deselects_it(packet):
-    html = render(packet, "page")
-    assert "if (draft.tags[tag] === severity) delete draft.tags[tag];" in html
 
 
-def test_page_writes_integer_rev_from_previous_snapshot(packet):
-    html = render(packet, "page")
-    assert "const previous = state.rulings[item.item_id];" in html
-    assert (
-        "record.rev = (previous && Number.isInteger(previous.rev) ? previous.rev : 0) + 1;"
-        in html
-    )
 
-
-def test_sheet_only_list_never_renders_item_id(packet):
-    html = render(packet, "page")
-    assert 'el("li", {}, show.text || "(no text)")' in html
-    assert "show.text || item.item_id" not in html
