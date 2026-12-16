@@ -1,0 +1,12 @@
+conns_before_master=0
+master_rc=0
+conns_after_master=1
+shim_call_1 rc=0 out=via-mux-1
+shim_call_2 rc=0 out=via-mux-2
+shim_call_3 rc=0 out=via-mux-3
+shim_rsync_rc=0 copied=payload
+conns_after_shim_calls=1
+shim_after_master_exit rc=255 out=Connection closed by UNKNOWN port 65535
+conns_final=1
+shim_spawns=5
+Warning: Permanently added '[127.0.0.1]:36718' (ED25519) to the list of known hosts.

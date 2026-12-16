@@ -1,0 +1,11 @@
+controlmaster=no ssh_rc=255
+  ssh_line[no]: Control socket connect(/tmp/tmp.1p1ZIOgP5X/dead.sock): Connection refused
+  ssh_line[no]: debug1: Executing proxy command: exec false
+  ssh_line[no]: kex_exchange_identification: Connection closed by remote host
+  ssh_line[no]: Connection closed by UNKNOWN port 65535
+  tcp_connect[no]=no
+controlmaster=auto ssh_rc=255
+  ssh_line[auto]: debug1: Executing proxy command: exec false
+  ssh_line[auto]: kex_exchange_identification: Connection closed by remote host
+  ssh_line[auto]: Connection closed by UNKNOWN port 65535
+  tcp_connect[auto]=no

@@ -1,0 +1,27 @@
+{
+  "prereg": {
+    "id": "S5",
+    "claims": {
+      "A33": "rsync started without -e or RSYNC_RSH runs the first ssh found on PATH as its remote shell."
+    },
+    "question": "Will an ssh shim placed first on the myxcel child's PATH also intercept the ssh that rsync spawns for job_logs' log pull (log_pull.py builds rsync argv with no -e)?",
+    "command": "bash .praxia/spikes/261216_remote-tool-host/S5/probe.sh",
+    "expect_if_true": "fake_ssh_called=yes with argv containing 'engaging' and an rsync --server command; rsync_rc non-zero.",
+    "expect_if_false": "fake_ssh_called=no (rsync used /usr/bin/ssh or another fixed path), so the shim would not cover rsync."
+  },
+  "result": {
+    "ran_at": "2026-12-16T17:42:45.906718+00:00",
+    "git_head": "d600cff0ca32e701bc358a176baf0c4777622d0c",
+    "exit_code": 0,
+    "timed_out": false,
+    "duration_s": 0.016744375228881836,
+    "output_sha256": "8d1a616e51f07a9ee1e91cae26a2b1ad56377d01e4345366e41ca07a28800c5e",
+    "output_full_sha256": "8d1a616e51f07a9ee1e91cae26a2b1ad56377d01e4345366e41ca07a28800c5e",
+    "output_bytes": 140,
+    "output_truncated": false,
+    "prereg_sha256": "b1f3eb596e222263b052b41c8428d7ccf6ff5dff6ac756a1aaa789377499c66e",
+    "probe_files": {
+      "probe.sh": "3172113dfdf4fd12b84e32f5438fe25697ca9993153ce6ae69a646966b035230"
+    }
+  }
+}

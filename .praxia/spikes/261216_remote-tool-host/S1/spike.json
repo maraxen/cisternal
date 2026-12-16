@@ -1,0 +1,27 @@
+{
+  "prereg": {
+    "id": "S1",
+    "claims": {
+      "A1": "A maintenance window with no duration_hours, like the Monday auth renewal in engaging.toml, is never reported as active by active_maintenance_windows."
+    },
+    "question": "Does myxcel's active-window check ever report the Monday auth-renewal window from the real engaging profile, and does the 4 h monthly window open at local midnight?",
+    "command": "/home/marielle/projects/myxcel/.venv/bin/python .praxia/spikes/261216_remote-tool-host/S1/probe.py",
+    "expect_if_true": "The Monday window prints duration_hours=0.0; monday_2026-12-21_10:00 active=[]; 3rd_tuesday 02:00 lists only the monthly window; 3rd_tuesday 05:00 active=[].",
+    "expect_if_false": "monday_2026-12-21_10:00 lists the weekly auth renewal window, or the Monday window has a positive duration_hours."
+  },
+  "result": {
+    "ran_at": "2026-12-16T17:35:16.604295+00:00",
+    "git_head": "8430261ee72012904a309c82f9e335df90a83495",
+    "exit_code": 0,
+    "timed_out": false,
+    "duration_s": 0.20902276039123535,
+    "output_sha256": "695633d1f6ecb61a36efb248e41ebee47b5bb7ae8171482211f2fafe097d0f55",
+    "output_full_sha256": "695633d1f6ecb61a36efb248e41ebee47b5bb7ae8171482211f2fafe097d0f55",
+    "output_bytes": 307,
+    "output_truncated": false,
+    "prereg_sha256": "cdc60b2ced2e7a2e4c50a588bcc2e110afcd2fbc0d30209172cc118375139224",
+    "probe_files": {
+      "probe.py": "5106811b60ad987dff76dbdd0d0c61e655750f94489b49902dce85d8088caaf2"
+    }
+  }
+}

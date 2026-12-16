@@ -1,0 +1,3 @@
+rsync_rc=255
+fake_ssh_called=yes
+  fake_ssh_argv: engaging rsync --server --sender -logDtprze.iLsfxCIvu --timeout=60 . /nonexistent/log.out

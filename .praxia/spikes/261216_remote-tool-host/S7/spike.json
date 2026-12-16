@@ -1,0 +1,28 @@
+{
+  "prereg": {
+    "id": "S7",
+    "claims": {
+      "A35": "Through the remote-mode shim, real OpenSSH with a config that sets ProxyJump and ControlMaster auto, and with no live master, opens no TCP connection, for plain ssh and for rsync."
+    },
+    "question": "Does the shim's command-line ProxyCommand=false override a config-file ProxyJump and ControlMaster auto, so that with no master not even the jump host is contacted? A positive control without the shim must reach the listener.",
+    "command": "bash .praxia/spikes/261216_remote-tool-host/S7/probe.sh",
+    "expect_if_true": "shim_call_1..3 rc=255; shim_rsync_rc non-zero; accepts_through_shim=0; shim_spawns=4; control_rc non-zero and accepts_after_control>=1.",
+    "expect_if_false": "accepts_through_shim>0 (the shim let ssh or the jump connect), or accepts_after_control=0 (the listener could not observe connections, so the test proves nothing)."
+  },
+  "result": {
+    "ran_at": "2026-12-16T17:58:36.542912+00:00",
+    "git_head": "ff6b0a179e7ec5b5a2c952cd72d65acece5d6ca2",
+    "exit_code": 0,
+    "timed_out": false,
+    "duration_s": 1.3264522552490234,
+    "output_sha256": "ca2cf1a5bf674473803091c7f138776fd38d5dbeb58a6476d4352ba696741a19",
+    "output_full_sha256": "ca2cf1a5bf674473803091c7f138776fd38d5dbeb58a6476d4352ba696741a19",
+    "output_bytes": 151,
+    "output_truncated": false,
+    "prereg_sha256": "975cc0937d74e2f6e1eed73e013ea37abc90aa3f6998ffed2735add33402a60e",
+    "probe_files": {
+      "shim_ssh": "3ec317d0ad1f02d0a7355279d6866067f8963c2c3e754e376bf71a40d92fd3f4",
+      "probe.sh": "af17a870e7e9d7edc42ce65f46cdd1e0f1c1d5a15a5280b98246a81c8e52559f"
+    }
+  }
+}

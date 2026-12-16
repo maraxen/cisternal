@@ -1,0 +1,40 @@
+gateway_tools=['toy_safe_ping']
+safe_ping_result='pong'
+danger_call=refused ToolError: Unknown tool: 'toy_danger_touch'
+danger_marker_exists=False
+myxcel_has[job_status]=True
+myxcel_has[list_jobs]=True
+myxcel_has[job_logs]=True
+myxcel_has[tail_job_log]=True
+myxcel_has[maintenance_schedule]=True
+myxcel_has[socket_status]=False
+myxcel_has[socket_status_tool]=True
+myxcel_has[reconnect]=True
+myxcel_has[submit_job]=True
+myxcel_has[list_presets]=True
+myxcel_tool_count=44
+
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                         ▄▀▀ ▄▀█ █▀▀ ▀█▀ █▀▄▀█ █▀▀ █▀█                        │
+│                         █▀  █▀█ ▄▄█  █  █ ▀ █ █▄▄ █▀▀                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                FastMCP 4.0.10                                │
+│                            https://gofastmcp.com                             │
+│                                                                              │
+│                  🖥  Server:      toy, 4.0.10                                 │
+│                  🚀 Deploy free: https://horizon.prefect.io                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                         🎉 Update available: 4.2.10                          │
+│                      Run: pip install --upgrade fastmcp                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+[12/16/26 09:35:18] INFO     Starting MCP server 'toy' with     transport.py:242
+                             transport 'stdio'                                  
