@@ -160,6 +160,46 @@ lint_config_app = cyclopts.App(
 )
 app.command(lint_config_app)
 
+analysis_app = cyclopts.App(
+    name="analysis",
+    help="Zero-import AST/CFG static codepath analysis commands.",
+    version_flags=[],
+)
+app.command(analysis_app)
+
+
+@analysis_app.command(name="manifest")
+def analysis_manifest(
+    *,
+    repo: Annotated[
+        Path,
+        cyclopts.Parameter(
+            name=["--repo"],
+            help="Repository root to analyze statically without importing target code.",
+        ),
+    ] = Path("."),
+    out: Annotated[
+        Path | None,
+        cyclopts.Parameter(
+            name=["--out"],
+            help="Output path for deterministic codepath_manifest.json (prints JSON to stdout if omitted).",
+        ),
+    ] = None,
+) -> None:
+    """Emit deterministic, schema-versioned codepath_manifest.json (FR-4)."""
+    from cisternal.analysis.manifest import analyze_repo, write_manifest  # noqa: PLC0415
+
+    if not repo.exists() or not repo.is_dir():
+        _log.error("cisternal.cli: --repo is not an existing directory: %s", repo)
+        raise SystemExit(2)
+
+    manifest_obj = analyze_repo(repo)
+    if out is not None:
+        write_manifest(manifest_obj, out)
+        print(str(out))
+    else:
+        print(manifest_obj.to_json(), end="")
+
 
 @telemetry_app.command(name="doctor")
 def telemetry_doctor(
@@ -1190,6 +1230,20 @@ def validate_assets(
             help="Route honesty lint violations to advisories (non-fatal, exit 0).",
         ),
     ] = False,
+    strict_analysis: Annotated[
+        bool,
+        cyclopts.Parameter(
+            name=["--strict-analysis"],
+            help="Fail exit 1 on cisternal.analysis ProvablyWrapperDead and scoped taint findings (default: advisory only).",
+        ),
+    ] = False,
+    analysis_repo: Annotated[
+        Path | None,
+        cyclopts.Parameter(
+            name=["--analysis-repo"],
+            help="Optional repo root for cisternal.analysis check (defaults to manifest repo root).",
+        ),
+    ] = None,
 ) -> None:
     """Validate loaded assets: structural checks + golden digest (exit 0/1)."""
     from cisternal.assets.load import load_asset_report  # noqa: PLC0415
@@ -1232,6 +1286,28 @@ def validate_assets(
     all_advisories = (
         list(report.advisories) + list(guidance_advisories) + list(honesty_advisories)
     )
+
+    if strict_analysis or analysis_repo is not None or (manifest is not None and manifest.is_file()):
+        resolved_analysis_root = (
+            analysis_repo
+            if analysis_repo is not None
+            else (
+                manifest.resolve().parent.parent
+                if manifest is not None and manifest.resolve().parent.name == ".praxia"
+                else (manifest.resolve().parent if manifest is not None else Path.cwd())
+            )
+        )
+        if strict_analysis or (resolved_analysis_root / "src").is_dir():
+            from cisternal.analysis.manifest import audit_manifest_for_validate  # noqa: PLC0415
+
+            analysis_warnings, analysis_advisories = audit_manifest_for_validate(
+                resolved_analysis_root
+            )
+            if strict_analysis:
+                all_warnings.extend(analysis_warnings)
+            else:
+                all_advisories.extend(analysis_warnings)
+            all_advisories.extend(analysis_advisories)
 
     if all_conflicts:
         _log.error("cisternal.cli: validate failed — conflicts: %s", all_conflicts)

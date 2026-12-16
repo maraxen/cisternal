@@ -29,14 +29,87 @@ on every tool error. Fixed by:
 cross-context token resets (possible in asyncio context copy scenarios).
 """
 
+from collections.abc import Mapping
+import inspect
+import os
 import time
 import uuid
 from typing import Any
 
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
-from cisternal.telemetry.context import _last_recovery_var, mcp_request_id_var
+from cisternal.telemetry.codepath import compute_arg_shape, emit_tool_shape
+from cisternal.telemetry.context import (
+    _last_recovery_var,
+    mcp_request_id_var,
+    session_id_var,
+)
 from cisternal.adapters.base import AdapterBase, DictEnvelopeAdapter
 from cisternal.adapters.workspace_middleware import WorkspaceContextMiddleware
+
+
+def _session_id_from_meta(meta: Any) -> str | None:
+    """Extract a non-empty string ``sessionId`` from an MCP ``_meta`` payload."""
+    if meta is None:
+        return None
+    if isinstance(meta, Mapping):
+        raw = meta.get("sessionId")
+        if isinstance(raw, str):
+            return raw.strip() or None
+    extra = getattr(meta, "model_extra", None)
+    if isinstance(extra, Mapping):
+        raw = extra.get("sessionId")
+        if isinstance(raw, str):
+            return raw.strip() or None
+    raw = getattr(meta, "sessionId", None)
+    if isinstance(raw, str):
+        return raw.strip() or None
+    return None
+
+
+def _resolve_session_id(context: MiddlewareContext) -> str | None:
+    """Resolve session_id: _meta.sessionId -> CISTERNAL_SESSION_ID -> None."""
+    msg = getattr(context, "message", None)
+    if msg is not None:
+        for attr in ("meta", "_meta"):
+            sid = _session_id_from_meta(getattr(msg, attr, None))
+            if sid is not None:
+                return sid
+
+    fctx = getattr(context, "fastmcp_context", None)
+    if fctx is not None:
+        try:
+            req_ctx = getattr(fctx, "request_context", None)
+        except Exception:
+            req_ctx = None
+        if req_ctx is not None:
+            for attr in ("meta", "_meta"):
+                sid = _session_id_from_meta(getattr(req_ctx, attr, None))
+                if sid is not None:
+                    return sid
+
+    return os.environ.get("CISTERNAL_SESSION_ID", "").strip() or None
+
+
+def _call_emit_start(
+    adapter: AdapterBase,
+    tool_name: str,
+    arg_keys: list[str],
+    request_id: str,
+    arg_shape: dict[str, Any],
+) -> None:
+    """Pass arg_shape to adapter.emit_start when its signature accepts it."""
+    try:
+        sig = inspect.signature(adapter.emit_start)
+    except (TypeError, ValueError):
+        sig = None
+    if sig is not None:
+        supports_arg_shape = "arg_shape" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if not supports_arg_shape:
+            adapter.emit_start(tool_name, arg_keys, request_id)
+            return
+    adapter.emit_start(tool_name, arg_keys, request_id, arg_shape=arg_shape)
 
 
 class _NullAsyncContext:
@@ -118,50 +191,65 @@ class CisternalMiddleware(Middleware):
             tool_name = context.message.name
             arguments = context.message.arguments or {}
             arg_keys = sorted(arguments.keys())  # CH-6: client-supplied keys only
+            arg_shape = compute_arg_shape(arguments)
             request_id = uuid.uuid4().hex
+            session_id = _resolve_session_id(context)
 
-            # Set mcp_request_id in context for this call
+            # Set mcp_request_id and session_id in context for this call
             token = mcp_request_id_var.set(request_id)
+            session_token = session_id_var.set(session_id)
             adapter = self._adapter
-            # emit_start runs before the try/except below, so it could break the
-            # tool call before it even starts -- safe because AdapterBase.emit_start
-            # guards its own emit_event() call (see adapters/base.py).
-            adapter.emit_start(tool_name, arg_keys, request_id)
-            t0 = time.monotonic_ns()
-
             try:
-                result = await call_next(context)
-                adapter.emit_end(tool_name, request_id, (time.monotonic_ns() - t0) / 1e6)
-                return adapter.shape_ok(tool_name, result)
-            except Exception as exc:
-                adapter.emit_error(tool_name, request_id, exc)
-                if self._reraise:
-                    raise
-                return adapter.shape_error(tool_name, exc)
+                # emit_start runs before the inner try/except below, so it could break
+                # the tool call before it even starts -- safe because
+                # AdapterBase.emit_start guards its own emit_event() call.
+                _call_emit_start(adapter, tool_name, arg_keys, request_id, arg_shape)
+                emit_tool_shape(tool_name, arg_shape, request_id)
+                t0 = time.monotonic_ns()
+
+                try:
+                    result = await call_next(context)
+                    adapter.emit_end(
+                        tool_name, request_id, (time.monotonic_ns() - t0) / 1e6
+                    )
+                    return adapter.shape_ok(tool_name, result)
+                except Exception as exc:
+                    adapter.emit_error(tool_name, request_id, exc)
+                    if self._reraise:
+                        raise
+                    return adapter.shape_error(tool_name, exc)
+                finally:
+                    # Recovery-telemetry bridge (companion spec, Spec B AC2-AC4): the
+                    # `finally` block is the only placement that runs uniformly across
+                    # success, a shaped error, and (under this middleware's
+                    # `reraise=True` config) a re-raised exception past the dead
+                    # `except` branch above. If a recovery attempt happened inside the
+                    # composed callable invoked via call_next (Spec A's mechanism),
+                    # the contextvar carries its outcome here.
+                    recovery_payload = _last_recovery_var.get()
+                    if recovery_payload is not None:
+                        synthetic_name = f"recovery:{recovery_payload['tool']}"
+                        adapter.emit_start(synthetic_name, arg_keys, request_id)
+                        if recovery_payload["outcome"] == "recovered":
+                            adapter.emit_end(
+                                synthetic_name,
+                                request_id,
+                                recovery_payload["duration_ms"],
+                            )
+                        else:
+                            adapter.emit_error(
+                                synthetic_name, request_id, recovery_payload["exc"]
+                            )
+                        # AC3: plain overwrite, not the token-based .reset() pattern —
+                        # the .set() above happened in a different call frame (inside
+                        # the composed callable), so no token is available here.
+                        _last_recovery_var.set(None)
             finally:
-                # Recovery-telemetry bridge (companion spec, Spec B AC2-AC4): the
-                # `finally` block is the only placement that runs uniformly across
-                # success, a shaped error, and (under this middleware's
-                # `reraise=True` config) a re-raised exception past the dead
-                # `except` branch above. If a recovery attempt happened inside the
-                # composed callable invoked via call_next (Spec A's mechanism),
-                # the contextvar carries its outcome here.
-                recovery_payload = _last_recovery_var.get()
-                if recovery_payload is not None:
-                    synthetic_name = f"recovery:{recovery_payload['tool']}"
-                    adapter.emit_start(synthetic_name, arg_keys, request_id)
-                    if recovery_payload["outcome"] == "recovered":
-                        adapter.emit_end(
-                            synthetic_name, request_id, recovery_payload["duration_ms"]
-                        )
-                    else:
-                        adapter.emit_error(
-                            synthetic_name, request_id, recovery_payload["exc"]
-                        )
-                    # AC3: plain overwrite, not the token-based .reset() pattern —
-                    # the .set() above happened in a different call frame (inside
-                    # the composed callable), so no token is available here.
-                    _last_recovery_var.set(None)
+                try:
+                    session_id_var.reset(session_token)
+                except ValueError:
+                    # AC-MCP-4: Token was created in a different Context. Swallow and continue.
+                    pass
                 try:
                     mcp_request_id_var.reset(token)
                 except ValueError:

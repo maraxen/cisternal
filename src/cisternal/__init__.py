@@ -91,6 +91,9 @@ _M3_LAZY: dict[str, tuple[str, str]] = {
         "cisternal.adapters.workspace_middleware",
         "WorkspaceContextMiddleware",
     ),
+    "codepath": ("cisternal.telemetry.codepath", "codepath"),
+    "compute_arg_shape": ("cisternal.telemetry.codepath", "compute_arg_shape"),
+    "emit_tool_shape": ("cisternal.telemetry.codepath", "emit_tool_shape"),
 }
 
 
@@ -195,6 +198,12 @@ def _lazy_import(name: str) -> object:
         mod = importlib.import_module("cisternal.shadow")
         globals()["shadow"] = mod
         return mod
+    if name == "analysis":
+        import importlib
+
+        mod = importlib.import_module("cisternal.analysis")
+        globals()["analysis"] = mod
+        return mod
     if name in _M3_LAZY:
         import importlib
         mod_name, attr = _M3_LAZY[name]
@@ -255,4 +264,9 @@ __all__ = [
     "resolve_workspace_root",
     "workspace_root_context",
     "WorkspaceContextMiddleware",
+    # Static codepath analysis & closed-domain telemetry (FR-1..FR-5)
+    "analysis",
+    "codepath",
+    "compute_arg_shape",
+    "emit_tool_shape",
 ]

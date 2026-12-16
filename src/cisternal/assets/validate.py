@@ -233,12 +233,116 @@ def check_dangling_tool_names(bundle: AssetBundle) -> list[str]:
     return warnings
 
 
+def _matches_distinctive_strings(
+    text: str, distinctive_strings: Collection[str]
+) -> bool:
+    """Return True if text contains any non-empty distinctive string as a whole token."""
+    if not text or not distinctive_strings:
+        return False
+    for raw in distinctive_strings:
+        s_clean = str(raw).strip()
+        if not s_clean:
+            continue
+        pattern = rf"(?<![a-zA-Z0-9_-]){re.escape(s_clean)}(?![a-zA-Z0-9_-])"
+        if re.search(pattern, text, re.IGNORECASE):
+            return True
+    return False
+
+
+def _collect_tool_descriptions(bundle: AssetBundle) -> dict[str, str]:
+    """Map canonical tool keys in the bundle to their declared descriptions."""
+    descriptions: dict[str, str] = {}
+    plugin_name = bundle.metadata.name or "cisternal"
+    for cmd in bundle.commands:
+        if cmd.description:
+            descriptions[f"{plugin_name}/{cmd.name}"] = cmd.description
+    for verb_data in bundle.verbs.values():
+        if isinstance(verb_data, dict):
+            desc = verb_data.get("description")
+            subcommands = verb_data.get("subcommands", {})
+            if isinstance(desc, str) and desc.strip() and isinstance(subcommands, dict):
+                for canonical in subcommands.values():
+                    if isinstance(canonical, str):
+                        descriptions.setdefault(canonical, desc)
+    return descriptions
+
+
+def check_skill_opportunity_closure(
+    bundle: AssetBundle,
+    *,
+    guard_exempt_tools: Collection[str] = (),
+) -> list[str]:
+    """Verify every hermetic tool resolves to a monitored skill trigger or exemption.
+
+    Every canonical tool key from ``build_hermetic_tool_index(bundle)`` must either:
+    (a) belong to a family covered by a skill with non-empty ``distinctive_strings``,
+    (b) be quoted in a monitored skill (``distinctive_strings`` non-empty) or have a
+        ``distinctive_strings`` match in its tool/command description, or
+    (c) appear in ``guard_exempt_tools``.
+    """
+    known_tools, declared_servers = build_hermetic_tool_index(bundle)
+    if not known_tools:
+        return []
+
+    exempt_tools = set(guard_exempt_tools)
+    monitored_skills = [
+        s
+        for s in bundle.skills
+        if any(str(ds).strip() for ds in s.distinctive_strings)
+    ]
+
+    covered_families = {
+        fam for skill in monitored_skills for fam in skill.covers_families
+    }
+    family_covered_tools: set[str] = set()
+    for fam_name, fam_tools in bundle.families.items():
+        if fam_name in covered_families:
+            family_covered_tools.update(fam_tools)
+
+    quoted_tools: set[str] = set()
+    for skill in monitored_skills:
+        texts = [skill.description, skill.effective_when_to_use, skill.body]
+        for rel_path, content in skill.resources:
+            if rel_path.endswith(".md") or rel_path.endswith(".txt"):
+                texts.append(content)
+        for text in texts:
+            for _, canonical in extract_quoted_tool_candidates(text, declared_servers):
+                quoted_tools.add(canonical)
+
+    tool_descriptions = _collect_tool_descriptions(bundle)
+
+    advisories: list[str] = []
+    for tool_key in sorted(known_tools):
+        if tool_key in exempt_tools:
+            continue
+        if tool_key in family_covered_tools:
+            continue
+        if tool_key in quoted_tools:
+            continue
+        desc = tool_descriptions.get(tool_key, "")
+        if desc and any(
+            _matches_distinctive_strings(desc, skill.distinctive_strings)
+            for skill in monitored_skills
+        ):
+            continue
+        advisories.append(
+            f"tool {tool_key!r} has no skill opportunity closure (not in any monitored "
+            "skill's covers_families, not quoted in a monitored skill, no distinctive_strings "
+            "match in description, and not in guard_exempt_tools)"
+        )
+    return advisories
+
+
 def validate_bundle_guidance(
     bundle: AssetBundle,
+    *,
+    guard_exempt_tools: Collection[str] = (),
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Run all C2 guidance-coverage lints. Returns (warnings, advisories)."""
     warnings = tuple(check_dangling_tool_names(bundle))
-    advisories = tuple(check_uncovered_families(bundle))
+    advisories = tuple(check_uncovered_families(bundle)) + tuple(
+        check_skill_opportunity_closure(bundle, guard_exempt_tools=guard_exempt_tools)
+    )
     return warnings, advisories
 
 
