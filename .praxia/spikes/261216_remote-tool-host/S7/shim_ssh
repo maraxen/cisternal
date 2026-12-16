@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Reference ssh shim for myxcel remote mode (spike copy). Real ssh by absolute path, never via PATH.
+REAL=/usr/bin/ssh
+for a in "$@"; do
+  case "$a" in -G|-O|-V) exec "$REAL" "$@" ;; esac
+done
+[ -n "${SHIM_LOG:-}" ] && echo "ssh_spawn $*" >> "$SHIM_LOG"
+extra=()
+[ -n "${SHIM_SSH_CONFIG:-}" ] && extra=(-F "$SHIM_SSH_CONFIG")   # spike scaffolding only
+exec "$REAL" "${extra[@]}" -o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false "$@"

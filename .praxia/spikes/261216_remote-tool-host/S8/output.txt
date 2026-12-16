@@ -1,0 +1,5 @@
+master_rc=0
+check_before_hang_rc=0
+frozen_session_procs=1
+mux_call_during_hang_rc=124
+master_gone_after_s=4

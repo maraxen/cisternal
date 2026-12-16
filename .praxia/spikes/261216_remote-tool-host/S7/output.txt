@@ -1,0 +1,8 @@
+shim_call_1 rc=255
+shim_call_2 rc=255
+shim_call_3 rc=255
+shim_rsync_rc=255
+accepts_through_shim=0
+shim_spawns=4
+control_rc=255
+accepts_after_control=1
