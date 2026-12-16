@@ -5,6 +5,14 @@ All notable changes to cisternal are recorded here. The project is beta: the pub
 but may still change before `1.0`. Entries are written per change and grouped under the release
 that ships them; unreleased work sits under "Unreleased".
 
+## 0.1.18 (2026-12-16)
+
+### Added
+
+- **`cisternal-gateway`, a remote tool gateway** (spec `261216_remote-tool-host`, PR #105). It serves allowlisted tools from stdio MCP plugins over HTTP behind Cloudflare Access. It verifies the Access JWT, checks every argument against a schema, limits concurrency, times out stuck calls and writes an audit log. It ships a myxcel profile, which needs myxcel 0.4.0 or later, and systemd user units.
+- **`gateway` extra** (`cisternal[gateway]`), which bounds `fastmcp` and `mcp` to the versions the gateway was checked against. The core `fastmcp>=4` requirement is unchanged.
+- New runtime dependency `joserfc>=1.7.1`, for JWT verification.
+
 ## 0.1.17 (2026-12-16)
 
 ### Changed
