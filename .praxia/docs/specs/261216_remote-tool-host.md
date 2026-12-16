@@ -51,30 +51,33 @@ Lane C in the praxia repo) and must not delay it.
 - FR-3: The gateway starts each enabled plugin's MCP server as a stdio child process and serves its tools under the plugin's name as a prefix.
   The command, arguments and extra environment come from the gateway config. A myxcel tool appears as `myxcel_job_status`. Each child starts with its working directory set to an empty directory, so a stray `Path.cwd()` finds nothing. Children live in the gateway's systemd unit cgroup, so a gateway crash takes their in-flight ssh with them. Plugins open no network port of their own (D10).
 - FR-4: The gateway serves only the tools its config lists, and it checks every argument against a schema in that config before the child sees the call.
-  Each served tool declares a risk class (`read`, `cluster_read`, `write`, `cluster_write`). Phase 1 accepts only `read` and `cluster_read`. Each tool also declares its arguments, and unknown arguments are refused. `remote` must be one of the configured `remotes` (phase 1: `["engaging"]`). `slurm_id` must match `^[0-9]{1,10}(_[0-9]{1,6})?$`. A refused argument gets a structured `bad_argument` error. A built-in deny list cannot be overridden by config: myxcel `reconnect`, `mount_project`, `umount_project`, `remount_project`, `push_project`, `pull_project`, `pull_path`, `sync_project`, every `rsync_*`, `warmify*` and `snapshot_*` tool, `cancel_job`, `forget_job` and `register_job`. The gateway refuses to start if its config lists a denied tool or a risk class above the phase limit. A call to a tool that is not served returns "Unknown tool" and never reaches the child (spike S2).
+  Each served tool declares a risk class (`read`, `cluster_read`, `write`, `cluster_write`). Phase 1 accepts only `read` and `cluster_read`. Each tool also declares its arguments, and unknown arguments are refused. `remote` must be one of the configured `remotes` (phase 1: `["engaging"]`). `slurm_id` must match `^[0-9]{1,10}$`. Array task ids such as `123_4` are refused in phase 1, because Python's `int("123_4")` silently returns `1234` and myxcel's paths call `int()` on the id (N2). A refused argument gets a structured `bad_argument` error. A built-in deny list cannot be overridden by config: myxcel `reconnect`, `mount_project`, `umount_project`, `remount_project`, `push_project`, `pull_project`, `pull_path`, `sync_project`, every `rsync_*`, `warmify*` and `snapshot_*` tool, `cancel_job`, `forget_job` and `register_job`. The gateway refuses to start if its config lists a denied tool or a risk class above the phase limit. A call to a tool that is not served returns "Unknown tool" and never reaches the child (spike S2).
 - FR-5: The gateway writes one audit line per tool call, with an outcome from a fixed set.
-  `outcome` is one of `ok` (the child returned a result with no `error` field), `tool_error` (the child returned a structured error; its `error` code is recorded), `refused` (the gateway refused: auth, allowlist, argument or concurrency), or `child_failed` (the child crashed or timed out). Each line also records time, email, JWT `sub`, the self-reported user-agent family (`claude`, `gemini`, `other`; evidence only, not a security signal), tool, duration and the `remote` and `slurm_id` values. It never records the JWT or other headers. The file is JSONL at `$XDG_STATE_HOME/cisternal-gateway/audit.jsonl`, mode 0600.
+  `outcome` is one of `ok` (the child returned a result with no `error` field), `tool_error` (the child returned a structured error; its `error` code is recorded), `refused` (the gateway refused: auth, allowlist, argument or concurrency), or `child_failed` (the child crashed or timed out). Each line also records time, email, JWT `sub`, a field named `client` holding the self-reported user-agent family (`claude`, `gemini` or `other`; evidence only, not a security signal), `tool`, duration and the `remote` and `slurm_id` values. It never records the JWT or other headers. The file is JSONL at `$XDG_STATE_HOME/cisternal-gateway/audit.jsonl`, mode 0600.
 - FR-6: The gateway limits concurrency.
   At most 4 calls are in flight in total and at most 1 `cluster_read` call per plugin. A call over a limit gets a `rate_limited` error with `retry_after_s`.
 - FR-7: The gateway answers a health check and restarts children that exit.
   `GET /health` returns each child's state (`running`, `exited` with its exit code, `restarting`) and no paths or identities. The tunnel ingress routes only `/mcp`, so `/health` cannot be reached from outside. A child that exits is restarted with backoff (1 s doubling to 5 min). While it is down, its tools answer `plugin_unavailable` with `retry_after_s`. The gateway's own unit uses `Restart=always`.
 - FR-8: myxcel gains a remote mode in which no ssh it starts can open a new connection; ssh can only ride an existing ControlMaster.
-  `myxcel serve --remote-mode` (or `MYXCEL_REMOTE_MODE=1`) writes its `ssh` shim into a 0700 runtime directory, makes it executable, and puts that directory first on `PATH`. Writing the shim at start-up avoids relying on a wheel to keep an exec bit. The shim runs the real ssh by absolute path (`MYXCEL_REAL_SSH`, default `/usr/bin/ssh`, checked at start-up), never through `PATH`. It passes `-G`, `-O` and `-V` calls through unchanged. To every other call it adds `-o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false` ahead of the caller's options, because ssh keeps the first value it sees for an option. It also logs an `ssh_spawn` event.
+  `myxcel serve --remote-mode` (or `MYXCEL_REMOTE_MODE=1`) writes its `ssh` shim into a 0700 runtime directory, makes it executable, and puts that directory first on `PATH`. Writing the shim at start-up avoids relying on a wheel to keep an exec bit. The shim runs the real ssh by absolute path (`MYXCEL_REAL_SSH`, default `/usr/bin/ssh`, checked at start-up), never through `PATH`. It passes a call through unchanged only when `-G`, `-O` or `-V` appears among the options before the host argument. It scans options in order, skips the value of each option that takes one (`-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w`), and stops at the first non-option word, so a `-G` in the remote command does not count (N6). To every other call it adds `-o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false` ahead of the caller's options, because ssh keeps the first value it sees for an option.
+
+  Before it execs ssh, the shim appends one JSON line to the spawn log. The log is `$MYXCEL_SSH_SPAWN_LOG`, which remote mode sets to `$XDG_STATE_HOME/myxcel/ssh_spawn.jsonl`. Each line is `{"ts": <unix seconds>, "pid": <shim pid>, "remote_mode": true, "argv": [<original args>]}`, written with a single `O_APPEND` write. Passed-through `-G`, `-O` and `-V` calls are logged with `"passthrough": true`. The drill (Task 4) and the deploy check (Task 8) count the lines without `passthrough` (N4).
 
   Four spikes show what this does:
-  - With a live master, calls and rsync run over it with no new TCP connection (spike S6, against a loopback sshd).
+  - With a live master, calls and rsync run over it with no new TCP connection (spike S6, against a loopback sshd; re-counted with `grep -cF` in spike S9).
   - With no live master, ssh fails locally, even under a config with `ProxyJump` and `ControlMaster auto`. In that run a listener saw 0 connections through the shim and 1 without it (spike S7). S4 shows the same with an empty config.
   - rsync's default remote shell goes through the shim (spike S5).
 - FR-9: Before any ssh to the host in remote mode, myxcel runs one cluster check, in a fixed order and without network.
-  The order is:
+  The live socket is the truth. The order is:
   1. An owner hold for the remote means `unavailable` (`owner_hold`).
-  2. An active maintenance window means `unavailable` (`maintenance_window`).
-  3. A `degraded` mark younger than 300 s means `unavailable` (`cluster_unreachable`).
-  4. `socket_state` (only `ssh -O check` on the local socket, spike S3; `myxcel/src/myxcel/connect.py:765-770`) decides the rest. If the socket is alive, the check clears any `AUTH_HALTED` row and any outage record and reports `available`. Otherwise it reports `unavailable`: `auth_halted` if a halt row exists, else `control_master_down`.
+  2. `socket_state` runs (only `ssh -O check` on the local socket, spike S3; `myxcel/src/myxcel/connect.py:765-770`). If the socket is alive, the cluster is `available`, even during a maintenance window or a `degraded` mark. The check then clears any `AUTH_HALTED` row, any `degraded` mark and the outage record.
+  3. Otherwise the cluster is `unavailable`, and the reason is the first that applies: `maintenance_window` if a window is active (the window supplies `until`), `cluster_unreachable` if a `degraded` mark is younger than 300 s, `auth_halted` if a halt row exists, or else `control_master_down`.
 
-  An alive socket always wins over a halt, which is the rule `reconnect` already follows (`connect.py:332-342`). That is safe because in remote mode no call can reach the login node's auth (FR-8).
+  An alive socket wins over a window, a halt and a `degraded` mark. `reconnect` already follows that rule for halts (`connect.py:332-342`), and the owner's `reconnect` also clears `degraded`. That is safe because in remote mode no call can reach the login node's auth (FR-8). A master that hangs stays alive only until its keepalives give up, about 45 s (spike S8, FR-16). Calls in that span time out.
 
   The check runs at the single choke point, `ssh_policy.run_ssh` and `async_run_ssh` (`myxcel/src/myxcel/ssh_policy.py:131-210`), which every served path uses (A36). That covers the live lookup, `_attach_pending_detail` (`tools.py:84-119`), `_attach_task_detail` (`tools.py:120-170`) and `query_job_spec`. When the check fails there, the choke point raises `ClusterUnavailable`, and nothing in it ever spawns ssh.
+
+  The socket test never blocks the event loop (N7). `async_run_ssh` awaits `socket_state` directly. The sync `run_ssh` calls a sync twin that runs `ssh -O check` with `subprocess.run` and a 5 s timeout. Every served sync caller already runs in a worker thread through `asyncio.to_thread`: the pending and task details (`tools.py:230`, `:243`) and the live lookup's `query_job_spec` (`tools.py:322`). Both forms share a per-remote cached result with a 10 s time-to-live, so a burst of calls runs one check.
 
   After an ssh call, failures are sorted with `is_strict_ssh_auth_failure` (`ssh_policy.py:63-73`), not the broad `is_ssh_auth_failure` (`ssh_policy.py:38-52`, A37):
   - a strict auth failure records `AUTH_HALTED`;
@@ -86,7 +89,7 @@ Lane C in the praxia repo) and must not delay it.
   A wrapper on each served tool runs the cluster check before the tool. It checks again after the tool, so an outage that inner code caught and hid (for example `tasks_error` in `_attach_task_detail`) still becomes this error. The error is a dict with these fields:
   - `error: "cluster_auth_unavailable"`, `remote`, and `reason` (one of `control_master_down`, `auth_halted`, `maintenance_window`, `cluster_unreachable`, `owner_hold`);
   - `first_seen` from the outage record (FR-13), and `until` (the window's end for `maintenance_window`, the `degraded` expiry for `cluster_unreachable`, otherwise null);
-  - `retry_after_s` (seconds to `until`, or 300 when the owner must act), `owner_action`, and `outage_key` (`<remote>:<reason>:<first_seen>`);
+  - `retry_after_s` (seconds to `until`, or 300 when the owner must act), `owner_action`, and `outage_key` (`<remote>:<first_seen>`, without the reason, so the key stays the same when the reason changes; N3);
   - `agent_instruction`: "Do not call other cluster tools for this remote until cluster_status reports available. You may call cluster_status at most once a minute. Tell the user the cluster needs the owner."
 
   The descriptions of the served tools repeat that instruction. In remote mode `job_status` needs `remote` and `slurm_id` and always asks SLURM live. It never answers from a local DB row, because no jobwatch updates those rows on titanix (C17).
@@ -95,7 +98,7 @@ Lane C in the praxia repo) and must not delay it.
 - FR-12: myxcel adds two tools for remote agents: `cluster_status`, which reports the cluster check without ssh, and `queue`, which lists the user's live SLURM jobs.
   `cluster_status(remote)` returns `{remote, cluster: "available" | "unavailable", reason, first_seen, until, retry_after_s, next_windows}`. It contains no file paths. `queue(remote)` returns the `(slurm_id, state)` pairs from `slurm.squeue_poll` (`myxcel/src/myxcel/slurm.py:3676-3713`, A34) after the cluster check passes. `load_profile` refuses a name that does not match `^[A-Za-z0-9_-]+$` (A38).
 - FR-13: myxcel keeps one outage record per remote that the owner and agents can read.
-  The first `unavailable` result for a remote writes a row `(remote, reason, first_seen)` to a `remote_outage` table in myxcel's jobs DB. Later calls in the same outage reuse that row, so `outage_key` stays the same across calls. The first `available` result deletes the row and appends `(remote, reason, first_seen, cleared_at)` to an outage history table. The owner sees the record through `myxcel remote outages` on titanix and in `cluster_status`. A remote-mode `myxcel remote hold <remote> [--until <time>]` CLI sets an owner hold, and `myxcel remote release <remote>` clears it. Neither is served remotely. Phase 1 sends no push notice (D7). The gateway has no `notify_command`.
+  The first `unavailable` result for a remote writes a row `(remote, first_seen, reason, reasons)` to a `remote_outage` table in myxcel's jobs DB. The outage is identified by `(remote, first_seen)` only. Later calls in the same outage reuse that row, so `outage_key` stays the same across calls. When a later call sees a different reason (for example `maintenance_window` turning into `control_master_down` when the window ends), the row's `reason` is updated and `(ts, old_reason, new_reason)` is appended to its `reasons` JSON list. The key does not change (N3). The first `available` result deletes the row and appends `(remote, first_seen, cleared_at, reasons)` to an outage history table. The owner sees the record through `myxcel remote outages` on titanix and in `cluster_status`. A remote-mode `myxcel remote hold <remote> [--until <time>]` CLI sets an owner hold, and `myxcel remote release <remote>` clears it. Neither is served remotely. Phase 1 sends no push notice (D7). The gateway has no `notify_command`.
 - FR-14: Phase 1 serves these myxcel tools and no others.
 
   | Served name | myxcel tool | Risk class | ssh to host? | Arguments |
@@ -122,7 +125,7 @@ Lane C in the praxia repo) and must not delay it.
   - The gateway refuses to start if its config, the token file or the Engaging key can be read by group or others.
   - No jobwatch daemon runs under this account. remote mode never starts one.
 - FR-17: Once deployed, the gateway shows a successful `myxcel_job_status` call from a claude.ai session and one from the Gemini web app, and an outage drill shows no connection to Engaging.
-  The evidence is the audit file. There are two `ok` lines for `myxcel_job_status`, one with user-agent family `claude` and one with `gemini`, each confirmed by the owner in that app. In the drill, a profile points at a dead ControlPath, and 20 calls give `tool_error` with `cluster_auth_unavailable` and one `outage_key`, while myxcel's events show no `ssh_spawn`.
+  The evidence is the audit file. There are two `ok` lines for `myxcel_job_status`, one with `client` `claude` and one with `gemini`, each confirmed by the owner in that app. In the drill, a profile points at a dead ControlPath, and 20 calls give `tool_error` with `cluster_auth_unavailable` and one `outage_key`, while myxcel's events show no `ssh_spawn`.
 
 ## Acceptance
 
@@ -134,9 +137,9 @@ Lane C in the praxia repo) and must not delay it.
 - [FR-5] `uv run pytest tests/gateway/test_audit.py -q`
 - [FR-6] `uv run pytest tests/gateway/test_limits.py -q`
 - [FR-7] `uv run pytest tests/gateway/test_health.py -q`
-- [FR-8] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_remote_mode_shim_real_ssh.py tests/test_remote_mode_ssh_callers.py -q`
-- [FR-9] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_remote_mode_cluster_check.py -q`
-- [FR-10] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_remote_mode_errors.py tests/test_remote_mode_outage_drill.py -q`
+- [FR-8] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_remote_mode_shim_real_ssh.py tests/test_remote_mode_ssh_callers.py tests/test_remote_mode_shim_args.py -q`
+- [FR-9] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_remote_mode_cluster_check.py tests/test_remote_mode_event_loop.py -q`
+- [FR-10] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_remote_mode_errors.py tests/test_remote_mode_outage_drill.py tests/test_remote_mode_job_ids.py -q`
 - [FR-11] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_maintenance_windows_start_tz.py -q`
 - [FR-12] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_cluster_status_and_queue_tools.py -q`
 - [FR-13] `uv run --directory "$HOME/projects/myxcel" pytest tests/test_remote_outage_record.py -q`
@@ -156,14 +159,14 @@ paths are relative to this repo. The praxia spec lines are from `origin/main` at
 | A2 | A FastMCP 4.0.10 gateway can proxy a stdio MCP child under a namespace, list only the allowlisted tools, and refuse a call to a tool outside the allowlist without running it. | yes | verified | spike: S2 |
 | A3 | ssh -O check against a control socket that no master is listening on exits non-zero without opening a new connection to the host. | yes | verified | spike: S3 |
 | A4 | An ssh call with ProxyCommand set to false and a dead control socket fails without opening a TCP connection to the host. | yes | verified | spike: S4 |
-| A5 | With a live ControlMaster, ssh calls through the remote-mode shim (BatchMode=yes, ControlMaster=no, ProxyCommand=false) run over the master, including rsync, and open no new TCP connection; once the master exits they fail without one. | yes | verified | spike: S6 |
+| A5 | With a live ControlMaster, ssh calls through the remote-mode shim (BatchMode=yes, ControlMaster=no, ProxyCommand=false) run over the master, including rsync, and open no new TCP connection; once the master exits they fail without one. | yes | verified | spike: S6; spike: S9 |
 | A6 | job_status with remote and slurm_id falls back to a live SLURM lookup when the job is not in the local events DB. | yes | verified | read: myxcel/src/myxcel/tools.py:438-442 |
 | A7 | list_jobs and job_logs read only the host's events DB, so on titanix they see only jobs that titanix itself submitted or registered. | yes | verified | read: myxcel/src/myxcel/mcp_server.py:1291-1303; read: myxcel/src/myxcel/mcp_server.py:1462-1463; read: myxcel/src/myxcel/events.py:20 |
 | A8 | jobwatch keeps a per-remote AUTH_HALTED state in the jobs DB that any process can read before it issues ssh. | yes | verified | read: myxcel/src/myxcel/jobwatch.py:126-133; read: myxcel/src/myxcel/jobwatch.py:247-266 |
 | A9 | The MCP tool paths do not fully honour AUTH_HALTED: the live lookup checks it but never sets it, and the pending-detail squeue checks neither. | yes | verified | read: myxcel/src/myxcel/tools.py:302-320; read: myxcel/src/myxcel/tools.py:94-102 |
 | A10 | socket_state reports absent without running ssh when no control socket file exists, and otherwise runs only ssh -O check. | yes | verified | read: myxcel/src/myxcel/connect.py:753-790 |
 | A11 | A live ControlMaster socket is already treated as proof of auth and clears AUTH_HALTED. | yes | verified | read: myxcel/src/myxcel/connect.py:332-342 |
-| A12 | maintenance_schedule reports only windows hand-written in profile TOML files; nothing feeds them from ORCD. | yes | verified | read: myxcel/src/myxcel/mcp_server.py:1134-1157; read: myxcel/src/myxcel/config.py:386-397 |
+| A12 | maintenance_schedule reports only windows hand-written in profile TOML files and nothing feeds them from ORCD, so a window can only supply an until estimate and must not override a live socket. | yes | verified | read: myxcel/src/myxcel/mcp_server.py:1134-1157; read: myxcel/src/myxcel/config.py:386-397 |
 | A13 | Maintenance windows open at midnight in the host's local time, because the code uses naive datetime.now(). | yes | verified | read: myxcel/src/myxcel/connect.py:607-613; read: myxcel/src/myxcel/connect.py:638 |
 | A14 | titanix's system timezone is US Eastern, the same as the laptop's. | no | unverified | deferred: needs a titanix shell; FR-11 adds an explicit timezone so the answer stops mattering |
 | A15 | Engaging recycles login sessions every Monday and has a monthly full outage on the 3rd Tuesday lasting about 4 hours. | yes | unverified | deferred: the only source is the owner's own notes in ~/.config/myxcel/engaging.toml (lines 131-140); ORCD's announcements need a web read and the owner's confirmation, including the start times |
@@ -218,7 +221,7 @@ Queries:
 | Another process under the gateway's account reads the Engaging key or rides the master | D5: the account runs only the gateway, cloudflared and the owner's reconnect. It is not in `sudo` or `docker`, and its home is 0700. The CI runners and the laptop agents stay under `solab` and cannot read it. Task 8 checks this. FR-8 protects only against the gateway's own code paths, not against arbitrary code under that uid, which D5 keeps out |
 | A retry storm locks Engaging for about 1 hour | In remote mode no ssh can open a connection (FR-8, spikes S4, S6, S7). Retries during an outage cost a local check and no network. The concurrency caps (FR-6) bound load |
 | A hung master makes calls hang | ServerAlive keepalives end it within about 45 s (S8), and timeouts set `degraded` for 300 s (FR-9) |
-| The calendar is wrong (A15) and agents get a bad `until` | The socket check is the truth, and the calendar only supplies `until` |
+| The calendar is wrong (A15) and agents get a bad `until`, or a window blocks a cluster that is actually up | A live socket overrides a window and a `degraded` mark (FR-9). The calendar only supplies `until` while the socket is down |
 | titanix's OpenSSH differs from the laptop's (A41) | Task 8 re-runs the S6 and S7 probes on titanix, on loopback, before anything is served |
 | A stolen Access session calls served tools | Tools are read-only, arguments are checked (FR-4), the email allowlist has one entry, sessions are revoked in the Zero Trust dashboard, and the audit log shows every call |
 | A tool result leaks a host path | `socket_status_tool` is not served, and `cluster_status` returns no paths (FR-12, FR-14) |
@@ -241,6 +244,8 @@ Queries:
 | D6 | titanix gets its own Engaging key, which the owner can revoke alone | "Own key for titanix (Recommended)" |
 | D7 | Phase 1 keeps a readable outage record; the phone push is debt | "phone push, but this can be debt, this will probably be a bit of work to set up the proper communication for this" |
 | D8 | Phase 1 stays read-only; phase 2 adds preset submits after the titanix working copies are designed | "Phase 2 preset submits (Recommended)" |
+| D16 | The gateway's hostname is tools.praxia.systems, with its own Access application; claude.ai and the Gemini web app are both live from the first deploy | "tools.praxia.systems, both (Recommended)" |
+| D17 | No mirror of the laptop's job DB in phase 1; remote agents see titanix's own jobs and query Engaging by job id | "No, phase 1 (Recommended)" |
 
 - **D1. The ledger deploy goes first and the tool host follows.** Code Tasks 1 to 7 may proceed when convenient. Task 8 (owner steps on Cloudflare and titanix) starts only after the praxia remote ledger server's first deploy.
 - **D2. The host is titanix, reached through cloudflared.** titanix is always on, sits on a private address and already relays ssh to Engaging. An outbound tunnel needs no open inbound port. The ledger server's Cloudflare container has no credentials and no repos, so it cannot host these tools.
@@ -267,6 +272,8 @@ Queries:
   | Gemini OAuth client id and secret | Not on titanix: only in Gemini's connector settings | n/a | Owner, from their own terminal, never pasted into an agent session |
 
   All paths are under the dedicated account's home. No `cert.pem` stays on titanix; a dashboard-managed tunnel token avoids it.
+- **D16. The hostname is tools.praxia.systems, and both clients are live from the first deploy.** The hostname has its own Access application, separate from the ledger server's. claude.ai signs in through managed OAuth with dynamic client registration. Gemini's dynamic registration fails against Access (praxia S15, A24), so the Gemini web app uses a client the owner registers ahead of time (Task 7). The registration output contains a client secret, so it is never pasted into an agent session.
+- **D17. Phase 1 does not mirror the laptop's job history.** Remote agents see only titanix's own jobs (none in phase 1). They ask Engaging about a job by its id through live `job_status`, and about everything running through `queue` (D14).
 
 ## Deferred (with triggers)
 
@@ -275,7 +282,7 @@ Queries:
 | Phone push once per outage (D7); follow-up debt item "gateway outage push notice" in cisternal's debt store, to be filed by the orchestrator | The owner picks a push channel, or two outages in a month go unnoticed for more than a day according to the outage history (FR-13) |
 | `submit_job` from named presets (D8, phase 2) | A titanix working-copy spec is accepted and phase 1 has run two weeks with zero `ssh_spawn` events while the cluster was `unavailable` |
 | Working copies on titanix for submit, push and `tail_job_log` | D8 phase 2 starts |
-| Serving `list_jobs` and `job_logs` | Q6 is answered "mirror", or phase 2 submits from titanix fill its job DB |
+| Serving `list_jobs` and `job_logs`, and any mirror of the laptop's job DB (D17) | Phase 2 submits from titanix fill its job DB, or the owner reverses D17 |
 | An automated `cisternal-gateway check-plugin` command (C15) | A second plugin is proposed for the gateway |
 | bathos on the gateway, with `BTH_MCP_REQUIRE_TOKEN=1` (A25) and read tools only | Phase 1 Task 8 passes and the owner asks for bathos remotely |
 | Per-email rate limit and `audit summary` flags (C15) | A second person is added to `allowed_emails` |
@@ -291,8 +298,8 @@ Queries:
 | Q2 | Where should the once-per-outage notice go? | phone push; email; ledger row; log only | closed | D7: phone push, deferred as debt; phase 1 keeps a readable record |
 | Q3 | How are the secrets kept away from the CI runners? | dedicated account; InaccessiblePaths; shared account | closed | D5: dedicated account |
 | Q4 | Which Engaging key does titanix use? | own key; copy of the laptop key | closed | D6: own key |
-| Q5 | Which hostname, and are both clients live on day one? | (a, recommended) a new `tools.` hostname on the ledger server's domain, with claude.ai and Gemini on day one; (b) claude.ai first, Gemini later | open | |
-| Q6 | Should titanix see the laptop's job history? | (a, recommended) no in phase 1: `queue` and live `job_status` only; (b) a read-only mirror of the laptop's events DB on a timer | open | |
+| Q5 | Which hostname, and are both clients live on day one? | a new `tools.` hostname with both clients; claude.ai first, Gemini later | closed | D16: tools.praxia.systems, both clients from the first deploy |
+| Q6 | Should titanix see the laptop's job history? | no in phase 1; a read-only mirror on a timer | closed | D17: no mirror in phase 1 |
 
 ## Fixer Tasks
 
@@ -337,19 +344,22 @@ Queries:
 
 This task runs in the myxcel repo, in its own worktree and PR. Paths are relative to the myxcel repo.
 
-**Files**: `src/myxcel/remote_mode.py`, `src/myxcel/remote_mode_shim.sh`, `src/myxcel/ssh_policy.py`, `src/myxcel/jobs_db.py`, `src/myxcel/tools.py`, `src/myxcel/mcp_server.py`, `src/myxcel/connect.py`, `src/myxcel/cli.py`, `tests/test_remote_mode_shim_real_ssh.py`, `tests/test_remote_mode_ssh_callers.py`, `tests/test_remote_mode_cluster_check.py`, `tests/test_remote_mode_errors.py`, `tests/test_remote_mode_outage_drill.py`, `tests/test_remote_outage_record.py`
-**Gate**: `uv run pytest tests/test_remote_mode_shim_real_ssh.py tests/test_remote_mode_ssh_callers.py tests/test_remote_mode_cluster_check.py tests/test_remote_mode_errors.py tests/test_remote_mode_outage_drill.py tests/test_remote_outage_record.py -q` (in the myxcel worktree)
+**Files**: `src/myxcel/remote_mode.py`, `src/myxcel/remote_mode_shim.sh`, `src/myxcel/ssh_policy.py`, `src/myxcel/jobs_db.py`, `src/myxcel/tools.py`, `src/myxcel/mcp_server.py`, `src/myxcel/connect.py`, `src/myxcel/cli.py`, `tests/test_remote_mode_shim_real_ssh.py`, `tests/test_remote_mode_ssh_callers.py`, `tests/test_remote_mode_shim_args.py`, `tests/test_remote_mode_job_ids.py`, `tests/test_remote_mode_event_loop.py`, `tests/test_remote_mode_cluster_check.py`, `tests/test_remote_mode_errors.py`, `tests/test_remote_mode_outage_drill.py`, `tests/test_remote_outage_record.py`
+**Gate**: `uv run pytest tests/test_remote_mode_shim_real_ssh.py tests/test_remote_mode_ssh_callers.py tests/test_remote_mode_cluster_check.py tests/test_remote_mode_errors.py tests/test_remote_mode_outage_drill.py tests/test_remote_outage_record.py tests/test_remote_mode_shim_args.py tests/test_remote_mode_job_ids.py tests/test_remote_mode_event_loop.py -q` (in the myxcel worktree)
 **Scope estimate**: ~550 LOC
 
-1. Add `serve --remote-mode`. At start-up, write the shim (from package data, as in `.praxia/spikes/261216_remote-tool-host/S6/shim_ssh` without the spike-only `-F` line) into a 0700 runtime directory, chmod it 0700, check `MYXCEL_REAL_SSH` exists, and put the directory first on `PATH`.
-2. Add `cluster_check(remote)` with the FR-9 order, and call it inside `run_ssh` and `async_run_ssh` when remote mode is on. Sort failures with `is_strict_ssh_auth_failure`, the mux and proxy markers, and timeouts. Set `AUTH_HALTED`, `control_master_down` or `degraded` to match.
+1. Add `serve --remote-mode`. At start-up, write the shim (from package data, based on `.praxia/spikes/261216_remote-tool-host/S6/shim_ssh` without the spike-only `-F` line, but scanning for `-G`, `-O` and `-V` only before the host argument and writing the FR-8 JSON spawn log) into a 0700 runtime directory, chmod it 0700, check `MYXCEL_REAL_SSH` exists, and put the directory first on `PATH`.
+2. Add `cluster_check(remote)` with the FR-9 order and the 10 s cached socket result, and call it inside `run_ssh` and `async_run_ssh` when remote mode is on. In remote mode, refuse a `slurm_id` that is not all digits before `_coerce_slurm_master_id` (`tools.py:428`) or any other `int()` sees it. Sort failures with `is_strict_ssh_auth_failure`, the mux and proxy markers, and timeouts. Set `AUTH_HALTED`, `control_master_down` or `degraded` to match.
 3. Add the `remote_outage` and outage-history tables, plus `myxcel remote outages`, `remote hold` and `remote release`.
 4. Add the served-tool wrapper that runs the check before and after each tool and returns the FR-10 dict. In remote mode `job_status` always asks SLURM live.
 5. In `connect.reconnect`, pass `-o ControlMaster=auto` explicitly, so the owner's login still makes a master under `ControlMaster no` in ssh config.
 6. Write the tests:
    - The real-ssh test turns spikes S6 and S7 into tests: a loopback sshd and a live master, then a ProxyJump config with no master and a listener counting `accept()`, with a no-shim positive control. Skip with a reason if `sshd` is missing.
    - The caller test walks the AST of `src/myxcel` and fails if any `"ssh"` or `"rsync"` argv appears outside an allowlist of functions (`build_ssh_argv`, `log_pull`, `_get_control_path`, `_get_hostport`, `socket_state`, `reconnect`, and the not-served CLI and worktree paths).
-   - The drill test makes 50 real calls against a dead socket, expects one `outage_key`, and expects no `ssh_spawn`.
+   - The drill test points `MYXCEL_REAL_SSH` at a recording fake and `MYXCEL_SSH_SPAWN_LOG` at a temp file. It makes 50 real calls against a dead socket, expects one `outage_key` and no non-passthrough lines in the spawn log. Its positive control marks the socket alive, makes one `job_status` call, and expects exactly one non-passthrough line (N4). A further case changes the reason mid-outage and expects the same `outage_key` with two entries in `reasons` (N3).
+   - The shim argument test checks that `ssh engaging squeue -G` and `ssh -o ControlPath=/x engaging true` get the added options, and that `ssh -O check engaging` and `ssh -o X=y -G engaging` pass through (N6).
+   - The job-id test checks that remote mode refuses `slurm_id` values `"123_4"`, `"1_000"` and `" 12"` with a `bad_argument`-style error before any `int()` runs, and accepts `"12345"` (N2).
+   - The event-loop test calls the sync `run_ssh` check inside `asyncio.to_thread` while a concurrent coroutine ticks every 10 ms, and asserts no tick gap over 100 ms (N7).
 
 ### Task 5: Maintenance window start time and timezone, `cluster_status` and `queue`, profile-name check (FR-11, FR-12)
 
@@ -390,7 +400,8 @@ This task runs in the myxcel repo, in its own worktree and PR, after Task 4.
    - generate the titanix-only Engaging key and register it with ORCD;
    - write `~/.ssh/config` with `Host engaging`, `ControlMaster no`, the ControlPath, `ControlPersist` long enough for A16, and `ServerAliveInterval 15` with `ServerAliveCountMax 3`;
    - install cloudflared in `~/.local/bin`, create a dashboard-managed tunnel and save its token;
-   - create the Access application: one IdP, an exact-email Allow policy, managed OAuth, the redirect `https://claude.ai/api/mcp/auth_callback` and Gemini's exact user-bound URI, and Gemini's client registered from the owner's terminal with `client_secret_post`;
+   - create the Access application for `tools.praxia.systems` (D16): one IdP, an exact-email Allow policy, and managed OAuth with dynamic client registration on (for claude.ai), plus the redirect `https://claude.ai/api/mcp/auth_callback`;
+   - set up Gemini's fixed client, following praxia S15 (`praxia/.praxia/docs/specs/261201_remote-praxia-mcp-server.md:575`). In Gemini, add a custom connector with the URL `https://tools.praxia.systems/mcp`, then open "Show more" and copy Gemini's user-bound redirect URI. Add that exact URI to the Access application's allowed redirects. From the owner's own terminal, register a client at `https://<team>.cloudflareaccess.com/cdn-cgi/access/oauth/registration` with that redirect URI and `token_endpoint_auth_method` set to `client_secret_post`. Enter the client id and secret in Gemini's fallback fields. The registration output contains the client secret: never paste it into an agent session, and rotate the secret if it is ever exposed;
    - log in as the account, open tmux, run `myxcel reconnect engaging` and approve Duo;
    - enable both units.
 
@@ -401,14 +412,16 @@ This task runs in the myxcel repo, in its own worktree and PR, after Task 4.
 **Scope estimate**: owner time, about 3 hours
 
 1. Wait for the praxia ledger server's first deploy (D1).
-2. Account precondition gate (D5). All four checks must pass before anything else:
+2. Account precondition gate (D5). Every check must pass before anything else. "Runner users" means the users of the four CI runner units (today all `solab`, A29), listed with `systemctl --user show -p User` or `ps -o user= -p <pid>`.
    - `id -nG praxia-tools` lists neither `sudo` nor `docker`;
    - `stat -c %a ~praxia-tools` prints `700`;
    - `sudo -u solab test -r ~praxia-tools/.ssh/engaging_titanix` fails;
+   - for `solab` and each runner user, `sudo -l -U <user>` shows no rule that lets it run commands as `praxia-tools` (no `(praxia-tools)`, `(ALL)` or `(ALL : ALL)` runas entry). The owner's own sudo rule needs a password, which an agent does not have (A29);
+   - for `solab` and each runner user, `comm -12 <(id -G <user> | tr ' ' '\n' | sort) <(id -G praxia-tools | tr ' ' '\n' | sort)` prints nothing, so no group is shared;
    - `pgrep -u praxia-tools -f jobwatch` prints nothing.
-3. Check `timedatectl show -p NTPSynchronized` prints `yes`. Run the S6 and S7 probes as the account on loopback, which answers A41. Answer A20 by creating the second Access application.
+3. Check `timedatectl show -p NTPSynchronized` prints `yes`. Run the S9 and S7 probes as the account on loopback, which answers A41. Answer A20 by creating the second Access application.
 4. Connect claude.ai and Gemini. Have each call `myxcel_cluster_status`, then `myxcel_queue`, then `myxcel_job_status` for a real job id. Repeat the Gemini call after 24 hours.
-5. Outage drill: point a drill profile at a dead ControlPath and call `myxcel_job_status` 20 times through the gateway. Confirm that the audit shows `tool_error` with `cluster_auth_unavailable` and one `outage_key`, that `myxcel remote outages` lists one record, and that there are no `ssh_spawn` events.
+5. Outage drill: point a drill profile at a dead ControlPath and call `myxcel_job_status` 20 times through the gateway. Confirm that the audit shows `tool_error` with `cluster_auth_unavailable` and one `outage_key`, that `myxcel remote outages` lists one record, and that `$XDG_STATE_HOME/myxcel/ssh_spawn.jsonl` gains no non-passthrough line during the drill. It must also gain exactly one after a single call made while the cluster is `available`.
 6. Record A15 to A19 as observed and update this spec's Assumptions.
 
 ## Diagram
@@ -420,7 +433,7 @@ flowchart LR
   AX[Cloudflare Access app on its own hostname, FR-2] --> TN[cloudflared tunnel, outbound from titanix, FR-16]
   TN --> GW[Gateway under its own account: JWT check, allowlist, argument check, audit, FR-1 to FR-7]
   GW --> MX[myxcel child in remote mode, ssh shim, FR-8]
-  MX --> GT{Cluster check at run_ssh: hold, window, degraded, socket alive? FR-9}
+  MX --> GT{Cluster check at run_ssh: owner hold, then is the socket alive? FR-9}
   GT -- available --> CM[Existing ControlMaster to Engaging, mux-only, FR-8]
   GT -- unavailable --> ER[Structured error with retry time, no ssh, FR-10]
   ER --> OR[Outage record the owner and agents can read, FR-13]
@@ -454,8 +467,29 @@ Review: `praxia/.praxia/subagent_outputs/dsp_7af6c4491aa922fb.2.md` (NEEDS_WORK)
 
 Counts: 16 accepted, 2 partly, 0 rebutted.
 
+## Review response r3
+
+Review: `praxia/.praxia/subagent_outputs/dsp_90724687f48c02d9.1.md` (round 2, no blockers).
+
+| Item | Disposition | What changed (section) |
+|------|-------------|------------------------|
+| C1 gap | accepted | Task 8 step 2 adds `sudo -l -U` (no runas rule to `praxia-tools`) and a shared-group check, for `solab` and each CI runner user |
+| N1 | accepted | The live socket is the truth. FR-9 order: owner hold, then the socket (alive overrides a window and `degraded`), then window, `degraded`, halt or `control_master_down` as the reason; the window only supplies `until`; the owner's `reconnect` clears `degraded` (FR-9, A12, Risks) |
+| N2 | accepted | Array task ids refused in phase 1: `slurm_id` is `^[0-9]{1,10}$` at the gateway, and remote mode refuses non-digit ids before `int()` (`tools.py:428`); new job-id test (FR-4, Task 4, FR-10 acceptance) |
+| N3 | accepted | `outage_key` is `<remote>:<first_seen>`; `reason` is reported on its own; a reason change updates `reason` and appends to the row's `reasons` list, which moves to the history table on clear; drill case added (FR-10, FR-13, Task 4) |
+| N4 | accepted | Spawn log named: `$MYXCEL_SSH_SPAWN_LOG`, set to `$XDG_STATE_HOME/myxcel/ssh_spawn.jsonl`, one JSON line per spawn; the drill and Task 8 add a positive control of one line for one call while `available` (FR-8, Task 4, Task 8) |
+| N5 | accepted | The audit field is named `client` (FR-5, FR-17) |
+| N6 | accepted | The shim honours `-G`, `-O` and `-V` only among options before the host argument; new shim argument test (FR-8, Task 4) |
+| N7 | accepted | Async paths await `socket_state`; sync `run_ssh` callers already run under `asyncio.to_thread` (`tools.py:230`, `:243`, `:323`); a 10 s per-remote cache; event-loop test (FR-9, Task 4) |
+| N8 | accepted | S6's record cannot be edited after it ran, so spike S9 re-ran S6's probe with `/usr/bin/grep -cF` counts. Same result: 1 connection after the master, after three shim calls and rsync, and at the end. A5 cites S6 and S9; Task 8 re-runs S9 (A5) |
+| Q5 | closed | D16: `tools.praxia.systems` with its own Access app; claude.ai and Gemini from the first deploy; Gemini fixed-client steps in the Task 7 runbook, registration output never pasted into an agent session |
+| Q6 | closed | D17: no mirror of the laptop's job DB in phase 1 (Deferred row updated) |
+
+Counts: 9 review items accepted, 0 rebutted; 2 open questions closed by owner answers.
+
 ## Revision log
 
 - r0: Initial draft. Spikes S1 to S4 run on 2026-12-16.
 - r1: Self-review. Renamed the breaker states to `available` and `unavailable`. Added the ssh shim after finding the rsync path (spike S5). Dropped `list_jobs` and `job_logs` and added `queue`. Moved the myxcel tasks to their own repo. Added the owner decisions table.
 - r2: Answered adversarial review C1 to C18 (see "Review response r2"). Recorded owner decisions D5 (dedicated account), D6 (own key), D7 (no push in phase 1; debt) and D8 (phase 2 preset submits), and renumbered the design decisions to D9 to D15. Ran spikes S6 (A5 verified against a loopback sshd), S7 (no connection under ProxyJump through the shim, with a positive control) and S8 (a hung master exits under keepalives). A32 refuted and replaced by A36. Trimmed phase 1 per C15. Closed Q1 to Q4.
+- r3: Closed round-2 warnings N1 to N8 and the C1 sudo and group gap with line edits (see "Review response r3"). The live socket now overrides a window and a `degraded` mark; `outage_key` drops the reason; array task ids are refused in phase 1; the spawn log, the audit `client` field and the shim option scan are named; ran spike S9 (S6 re-counted with `grep -cF`, same result). Recorded owner decisions D16 (tools.praxia.systems, both clients from day one) and D17 (no job-history mirror), closing Q5 and Q6.
