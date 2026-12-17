@@ -11,6 +11,7 @@ import signal
 import sys
 from pathlib import Path
 
+import anyio
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
@@ -219,6 +220,133 @@ def test_reaping_a_live_real_child_stops_the_process(tmp_path: Path) -> None:
 
     pid = asyncio.run(scenario())
     assert not _process_exists(pid), "the child the transport started is stopped"
+
+
+def _install_slow_stop(
+    monkeypatch: pytest.MonkeyPatch, entered: asyncio.Event, release: asyncio.Event
+) -> list[dict]:
+    """Stand-in connect whose first child takes time to stop after it is cancelled.
+
+    ``entered`` is set when the child sees its cancel; the child then waits for ``release``, as a
+    child that is slow to exit would. The first spawn hangs until it is cancelled.
+    """
+    calls: list[dict] = []
+
+    async def fake_connect(transport, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+
+            async def child() -> None:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    entered.set()
+                    await release.wait()
+                    raise
+
+            transport._connect_task = asyncio.create_task(child())
+            await asyncio.Event().wait()
+        transport._connect_task = asyncio.create_task(transport._stop_event.wait())
+        return "session"
+
+    monkeypatch.setattr(StdioTransport, "connect", fake_connect)
+    return calls
+
+
+def _slow_stop_supervisor(tmp_path: Path) -> ChildSupervisor:
+    return ChildSupervisor("toy", "python", [], {}, workdir=tmp_path, clock=lambda: 0.0)
+
+
+def _assert_child_reaped(supervisor: ChildSupervisor) -> None:
+    assert supervisor.transport._connect_task is None, "the reap finished and forgot the child"
+    assert not supervisor.is_alive()
+    assert not supervisor._lock.locked(), "the supervisor lock is released after the reap"
+
+
+def test_second_cancel_during_reap_still_stops_child(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Cancelled once, the spawn reaps the child; cancelled again while that reap waits, the reap
+    # must still finish before the original CancelledError propagates.
+    async def scenario() -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = _install_slow_stop(monkeypatch, entered, release)
+        supervisor = _slow_stop_supervisor(tmp_path)
+        spawn = asyncio.create_task(supervisor.transport.connect(transport_options={"timeout": 1}))
+        await _wait_for(lambda: len(calls) == 1, timeout=5)
+
+        spawn.cancel()
+        await _wait_for(entered.is_set, timeout=5)  # the reap is under way
+        spawn.cancel()  # second cancel lands while the reap waits on the child
+        await asyncio.sleep(0.05)
+        assert not spawn.done(), "a second cancel does not end the reap early"
+        release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await spawn
+        _assert_child_reaped(supervisor)
+        assert supervisor.state == "exited"
+
+    asyncio.run(scenario())
+
+
+def test_anyio_cancel_during_reap_still_stops_child(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The same, with the first cancel and the re-delivered cancel coming from an anyio scope, as
+    # mcp's request task groups deliver a client disconnect.
+    async def scenario() -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = _install_slow_stop(monkeypatch, entered, release)
+        supervisor = _slow_stop_supervisor(tmp_path)
+        spawn_scope = anyio.CancelScope()
+
+        async def spawn_body() -> None:
+            with spawn_scope:
+                await supervisor.transport.connect(transport_options={"timeout": 1})
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(spawn_body)
+            await _wait_for(lambda: len(calls) == 1, timeout=5)
+            spawn_scope.cancel()
+            await _wait_for(entered.is_set, timeout=5)
+            await asyncio.sleep(0.05)
+            release.set()
+
+        _assert_child_reaped(supervisor)
+        assert supervisor.state == "exited"
+
+    asyncio.run(scenario())
+
+
+def test_timeout_with_second_cancel_during_reap_still_stops_child(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Documents the exception that surfaces. The timeout cancels the spawn once and the reap then
+    # runs to completion. A second cancel from outside is absorbed during the reap, and the
+    # timeout's count is restored, so asyncio.timeout still converts the cancel into TimeoutError.
+    async def scenario() -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = _install_slow_stop(monkeypatch, entered, release)
+        supervisor = _slow_stop_supervisor(tmp_path)
+
+        async def spawn_body() -> None:
+            async with asyncio.timeout(0.2):
+                await supervisor.transport.connect(transport_options={"timeout": 1})
+
+        spawn = asyncio.create_task(spawn_body())
+        await _wait_for(lambda: len(calls) == 1, timeout=5)
+        await _wait_for(entered.is_set, timeout=5)  # the timeout fired and the reap started
+        spawn.cancel()  # second cancel lands during the reap
+        await asyncio.sleep(0.05)
+        release.set()
+
+        with pytest.raises(TimeoutError):
+            await spawn
+        _assert_child_reaped(supervisor)
+        assert supervisor.state == "exited"
+
+    asyncio.run(scenario())
 
 
 def _process_exists(pid: int) -> bool:
