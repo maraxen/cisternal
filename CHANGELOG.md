@@ -14,7 +14,7 @@ that ships them; unreleased work sits under "Unreleased".
 
 ### Fixed
 
-- Gateway: a child whose start-up is cancelled now gets backoff and automatic restart instead of staying in `starting`.
+- Gateway: a child whose start-up is cancelled now gets backoff and automatic restart instead of staying in `starting`. The process the cancelled start already launched is also stopped, so it no longer runs without a session and blocks the restart.
 
 ## 0.1.17 (2026-12-16)
 

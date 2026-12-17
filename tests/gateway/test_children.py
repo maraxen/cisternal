@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
+import sys
 from pathlib import Path
 
 import pytest
@@ -125,13 +128,18 @@ def test_cancelled_spawn_backs_off_then_supervise_restarts(monkeypatch: pytest.M
     # A start-up cancelled mid-connect must not leave the child in "starting": it gets the same
     # backoff as a failed spawn, and the supervisor restarts it once that backoff has elapsed.
     calls: list[dict] = []
+    started: list[asyncio.Task] = []
 
     async def fake_connect(transport, **kwargs):
         calls.append(kwargs)
         if len(calls) == 1:
+            # As StdioTransport does, publish the connection task (which stands in for the started
+            # child) before waiting for readiness. It runs until disconnect() sets the stop event.
+            started.append(asyncio.create_task(transport._stop_event.wait()))
+            transport._connect_task = started[0]
             await asyncio.Event().wait()  # hang until the spawn is cancelled
         # A live child is one whose connection task is still running, as in StdioTransport.
-        transport._connect_task = asyncio.create_task(asyncio.Event().wait())
+        transport._connect_task = asyncio.create_task(transport._stop_event.wait())
         return "session"
 
     monkeypatch.setattr(StdioTransport, "connect", fake_connect)
@@ -156,7 +164,11 @@ def test_cancelled_spawn_backs_off_then_supervise_restarts(monkeypatch: pytest.M
         with pytest.raises(asyncio.CancelledError):
             await spawn
 
+        assert started[0].done(), "the started child's connection task is stopped"
+        assert not supervisor.is_alive()
+        assert supervisor.transport._connect_task is None
         assert supervisor.state == "exited", "a cancelled spawn is recorded as a failed one"
+        assert supervisor.status()["state"] != "running"
         assert supervisor.retry_after_s() == 1
         with pytest.raises(PluginUnavailable):
             supervisor.gate()
@@ -172,6 +184,53 @@ def test_cancelled_spawn_backs_off_then_supervise_restarts(monkeypatch: pytest.M
         await cancel_task(supervisor.transport._connect_task)
 
     asyncio.run(scenario())
+
+
+def test_reaping_a_live_real_child_stops_the_process(tmp_path: Path) -> None:
+    # A real child that never exits on its own. The reap path a cancelled spawn takes must stop
+    # the process and leave the transport ready for a fresh connect. The window in which a cancel
+    # lands while the child is starting is too narrow to hit reliably with a real process, so the
+    # test starts the child and then reaps it through the same helper the cancel handler calls.
+    pid_file = tmp_path / "child.pid"
+    script = f"import os, pathlib, time; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(600)"
+    supervisor = ChildSupervisor(
+        "toy",
+        sys.executable,
+        ["-c", script],
+        {},
+        workdir=tmp_path,
+        clock=lambda: 0.0,
+        poll_interval=0.01,
+    )
+
+    async def scenario() -> int:
+        await supervisor.transport.connect()
+        assert supervisor.is_alive()
+        await _wait_for(pid_file.exists, timeout=10)
+        pid = int(pid_file.read_text())
+        try:
+            await supervisor._reap_started_child()
+            assert not supervisor.is_alive()
+            assert supervisor.transport._connect_task is None
+        except BaseException:
+            os.kill(pid, signal.SIGKILL)
+            raise
+        return pid
+
+    pid = asyncio.run(scenario())
+    assert not _process_exists(pid), "the child the transport started is stopped"
+
+
+def _process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # A zombie still answers kill(0) but has already exited; it does not count as running.
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] != "Z"
+    except FileNotFoundError:
+        return False
 
 
 async def _wait_for(predicate, timeout: float) -> None:
