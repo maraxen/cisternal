@@ -194,20 +194,33 @@ class AdapterBase(ABC):
         except Exception as e:
             print(f"[cisternal] {name} emission failed: {e}", file=sys.stderr)
 
-    def emit_start(self, tool_name: str, arg_keys: list[str], request_id: str) -> None:
+    def emit_start(
+        self,
+        tool_name: str,
+        arg_keys: list[str],
+        request_id: str,
+        *,
+        arg_shape: dict[str, Any] | None = None,
+    ) -> None:
         """Emit mcp.call_start event.
 
         Args:
             tool_name: Name of the tool being called.
             arg_keys: Sorted list of argument keys (spec §3.7, §3.8).
             request_id: Unique request ID for this invocation.
+            arg_shape: Optional closed-domain argument-shape summary (FR-5).
         """
         name = "mcp.call_start"
         if name not in self.ALLOWED_NAMES:
             self._swallow_name_error(name)
-        self._safe_emit_event(
-            name, tool=tool_name, arg_keys=arg_keys, request_id=request_id
-        )
+        fields: dict[str, Any] = {
+            "tool": tool_name,
+            "arg_keys": arg_keys,
+            "request_id": request_id,
+        }
+        if arg_shape is not None:
+            fields["arg_shape"] = arg_shape
+        self._safe_emit_event(name, **fields)
 
     def emit_end(self, tool_name: str, request_id: str, duration_ms: float) -> None:
         """Emit mcp.call_end event.

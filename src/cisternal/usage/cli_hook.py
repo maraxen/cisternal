@@ -60,6 +60,29 @@ def _parse_policy_options(args: Sequence[str]) -> tuple[str | None, str | None, 
     return policy_file, log_file, mode
 
 
+def _merge_pre_tool_nudges(
+    primary: dict[str, object] | None,
+    secondary: dict[str, object] | None,
+) -> dict[str, object] | None:
+    """Merge up to two PreToolUse additionalContext payloads into one JSON object."""
+    if primary is None:
+        return secondary
+    if secondary is None:
+        return primary
+    out_a = primary.get("hookSpecificOutput") if isinstance(primary, dict) else None
+    out_b = secondary.get("hookSpecificOutput") if isinstance(secondary, dict) else None
+    ctx_a = out_a.get("additionalContext") if isinstance(out_a, dict) else None
+    ctx_b = out_b.get("additionalContext") if isinstance(out_b, dict) else None
+    if isinstance(ctx_a, str) and isinstance(ctx_b, str) and ctx_a and ctx_b:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": f"{ctx_a}\n{ctx_b}",
+            }
+        }
+    return primary
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute hook handler based on CLI arguments and standard input."""
     if argv is None:
@@ -169,11 +192,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if subcommand in ("pre-tool-use", "pre_tool_use"):
-            from cisternal.usage.hooks import handle_pre_tool_use
+            from cisternal.usage.hooks import (
+                evaluate_stateful_nudge,
+                handle_pre_tool_use,
+            )
 
             nudge = handle_pre_tool_use(payload)
-            if nudge is not None:
-                sys.stdout.write(json.dumps(nudge) + "\n")
+            stateful_nudge = evaluate_stateful_nudge(payload)
+            combined = _merge_pre_tool_nudges(nudge, stateful_nudge)
+            if combined is not None:
+                sys.stdout.write(json.dumps(combined) + "\n")
                 sys.stdout.flush()
         elif subcommand in ("post-tool-use", "post_tool_use"):
             from cisternal.usage.hooks import handle_post_tool_use

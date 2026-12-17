@@ -115,6 +115,22 @@ class SkillOpportunityStat:
     missed_opportunities: int = 0
     post_load_tool_calls: int = 0
 
+    @property
+    def loaded_before_action_ci(self) -> WilsonInterval:
+        """95% Wilson score confidence interval for loaded_before_action rate."""
+        if self.opportunities <= 0:
+            return WilsonInterval(lower=0.0, upper=0.0)
+        k = max(0, min(self.loaded_before_action, self.opportunities))
+        return wilson_confidence_interval(k, self.opportunities)
+
+    @property
+    def missed_opportunity_ci(self) -> WilsonInterval:
+        """95% Wilson score confidence interval for missed_opportunity rate."""
+        if self.opportunities <= 0:
+            return WilsonInterval(lower=0.0, upper=0.0)
+        k = max(0, min(self.missed_opportunities, self.opportunities))
+        return wilson_confidence_interval(k, self.opportunities)
+
 
 @dataclass(frozen=True, slots=True)
 class SkillOpportunityReport:
@@ -131,7 +147,17 @@ class SkillOpportunityReport:
                     "opportunities": stat.opportunities,
                     "invoked": stat.invoked,
                     "loaded_before_action": stat.loaded_before_action,
+                    "loaded_before_action_ci": [
+                        round(stat.loaded_before_action_ci.lower, 4),
+                        round(stat.loaded_before_action_ci.upper, 4),
+                    ],
+                    "loaded_before_action_ci_formatted": stat.loaded_before_action_ci.format_pct(),
                     "missed_opportunities": stat.missed_opportunities,
+                    "missed_opportunity_ci": [
+                        round(stat.missed_opportunity_ci.lower, 4),
+                        round(stat.missed_opportunity_ci.upper, 4),
+                    ],
+                    "missed_opportunity_ci_formatted": stat.missed_opportunity_ci.format_pct(),
                     "post_load_tool_calls": stat.post_load_tool_calls,
                 }
                 for name, stat in self.skills.items()
