@@ -13,6 +13,10 @@ that ships them; unreleased work sits under "Unreleased".
 - **`gateway` extra** (`cisternal[gateway]`), which bounds `fastmcp` and `mcp` to the versions the gateway was checked against. The core `fastmcp>=4` requirement is unchanged.
 - New runtime dependency `joserfc>=1.7.1`, for JWT verification.
 
+### Fixed
+
+- Gateway: a child whose start-up is cancelled now gets backoff and automatic restart instead of staying in `starting`.
+
 ## 0.1.17 (2026-12-16)
 
 ### Changed

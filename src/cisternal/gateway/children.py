@@ -167,7 +167,10 @@ class ChildSupervisor:
             self._state = "restarting" if self._has_run else "starting"
             try:
                 session = await StdioTransport.connect(self.transport, **kwargs)
-            except Exception:
+            except BaseException:
+                # BaseException, not Exception: a start-up cancelled mid-connect is a failed
+                # spawn too. Otherwise the state stays "starting"/"restarting" with no backoff
+                # and no scheduled restart. The exception is re-raised, cancellation included.
                 self._spawn_failed()
                 raise
             self._has_run = True
