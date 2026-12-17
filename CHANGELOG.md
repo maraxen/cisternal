@@ -5,6 +5,12 @@ All notable changes to cisternal are recorded here. The project is beta: the pub
 but may still change before `1.0`. Entries are written per change and grouped under the release
 that ships them; unreleased work sits under "Unreleased".
 
+## Unreleased
+
+### Fixed
+
+- **Gateway: a cancelled plugin start-up no longer leaves the plugin dead.** A child whose start-up is cancelled (client disconnect or call timeout) now gets backoff and automatic restart instead of staying in `starting`. The process the cancelled start already launched is also stopped, so it no longer runs without a session and blocks the restart, even if the call is cancelled again during that clean-up. Affects 0.1.18.
+
 ## 0.1.18 (2026-12-17)
 
 ### Added
