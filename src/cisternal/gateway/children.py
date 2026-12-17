@@ -172,11 +172,29 @@ class ChildSupervisor:
                 # spawn too. Otherwise the state stays "starting"/"restarting" with no backoff
                 # and no scheduled restart. The exception is re-raised, cancellation included.
                 self._spawn_failed()
+                await self._reap_started_child()
                 raise
             self._has_run = True
             self._started_at = self._clock()
             self._state = "running"
             return session
+
+    async def _reap_started_child(self) -> None:
+        """Stop the child a cancelled or failed connect already started.
+
+        ``StdioTransport.connect`` publishes ``_connect_task`` (which starts the child) before it
+        waits for the handshake. Cancelling the caller does not cancel that task, so without this
+        the child keeps running with no session, ``is_alive()`` stays true, and no restart happens.
+        Cancelling the task ends its stdio client, which stops the process. ``disconnect()`` then
+        forgets the finished task, so a later connect starts fresh. ``disconnect()`` alone is not
+        enough: a child stuck in the handshake never reaches the ``stop_event`` wait.
+        """
+        task = self.transport._connect_task
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.wait({task})
+        await self.transport.disconnect()
 
     def _record_exit(self) -> None:
         now = self._clock()
