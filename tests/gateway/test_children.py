@@ -10,9 +10,10 @@ from pathlib import Path
 
 import pytest
 from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
 from fastmcp.exceptions import ToolError
 
-from cisternal.gateway.children import ChildSupervisor
+from cisternal.gateway.children import ChildSupervisor, PluginUnavailable, cancel_task
 from cisternal.gateway.server import Gateway
 from tests.gateway.helpers import FAST_SUPERVISOR, toy_config, toy_plugin
 
@@ -118,6 +119,59 @@ def test_backoff_doubles_from_one_second_to_cap(tmp_path: Path) -> None:
         seen.append(supervisor.retry_after_s())
         now[0] += seen[-1]
     assert seen == [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]
+
+
+def test_cancelled_spawn_backs_off_then_supervise_restarts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # A start-up cancelled mid-connect must not leave the child in "starting": it gets the same
+    # backoff as a failed spawn, and the supervisor restarts it once that backoff has elapsed.
+    calls: list[dict] = []
+
+    async def fake_connect(transport, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            await asyncio.Event().wait()  # hang until the spawn is cancelled
+        # A live child is one whose connection task is still running, as in StdioTransport.
+        transport._connect_task = asyncio.create_task(asyncio.Event().wait())
+        return "session"
+
+    monkeypatch.setattr(StdioTransport, "connect", fake_connect)
+    now = [0.0]
+    supervisor = ChildSupervisor(
+        "toy",
+        "python",
+        [],
+        {},
+        workdir=tmp_path,
+        clock=lambda: now[0],
+        poll_interval=0.01,
+    )
+
+    async def scenario() -> None:
+        options = {"timeout": 1}
+        spawn = asyncio.create_task(supervisor.transport.connect(transport_options=options))
+        await _wait_for(lambda: len(calls) == 1, timeout=5)
+        assert supervisor.state == "starting"
+
+        spawn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await spawn
+
+        assert supervisor.state == "exited", "a cancelled spawn is recorded as a failed one"
+        assert supervisor.retry_after_s() == 1
+        with pytest.raises(PluginUnavailable):
+            supervisor.gate()
+
+        now[0] = 1.0  # backoff elapsed
+        monitor = asyncio.create_task(supervisor.supervise())
+        try:
+            await _wait_for(lambda: supervisor.state == "running", timeout=5)
+        finally:
+            await cancel_task(monitor)
+        assert len(calls) == 2
+        assert calls[1]["transport_options"] == options
+        await cancel_task(supervisor.transport._connect_task)
+
+    asyncio.run(scenario())
 
 
 async def _wait_for(predicate, timeout: float) -> None:

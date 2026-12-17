@@ -12,6 +12,10 @@ that ships them; unreleased work sits under "Unreleased".
 - **Remote tool gateway behind Cloudflare Access (`cisternal.gateway`).** Added remote MCP/CLI gateway support behind Cloudflare Access. PR #105.
 - **Static codepath analysis, codepath telemetry, and shadow nudge ledger (`FR-1`–`FR-8`, spec `261216`).** Added `cisternal.analysis` static reachability & codepath site discovery with `cisternal assets validate --strict-analysis`, runtime `cisternal.codepath(...)` & `emit_skill_opportunity(...)` emitters plus session `cwd` emission, and the shadow nudge ledger (`cisternal.telemetry.nudge_ledger`). PR #107.
 
+### Fixed
+
+- Gateway: a child whose start-up is cancelled now gets backoff and automatic restart instead of staying in `starting`.
+
 ## 0.1.17 (2026-12-16)
 
 ### Changed
