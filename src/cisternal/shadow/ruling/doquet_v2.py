@@ -119,13 +119,20 @@ def _sheet_item(packet: RulingPacket, item: RulingItem) -> dict[str, str]:
     }
 
 
+def _needle_forms(needle: str) -> tuple[str, str]:
+    return needle, json.dumps(needle)[1:-1]
+
+
 def _refuse_if_leaked(item: RulingItem, part: str, value: Any) -> None:
     dumped = json.dumps(value)
     needles = [item.item_id]
     if len(item.subject_key) >= _MIN_SUBJECT_KEY_SCAN:
         needles.append(item.subject_key)
     for needle in needles:
-        if needle and needle in dumped:
+        if not needle:
+            continue
+        raw, escaped = _needle_forms(needle)
+        if raw in dumped or escaped in dumped:
             raise PacketError(
                 f"adapter {item.adapter} cannot ship doquet/2: real identifier in {part}"
             )
@@ -134,6 +141,8 @@ def _refuse_if_leaked(item: RulingItem, part: str, value: Any) -> None:
 def _scan_page_item(item: RulingItem, mapped: dict[str, Any]) -> None:
     _refuse_if_leaked(item, "card", mapped["card"])
     _refuse_if_leaked(item, "data", mapped["data"])
+    _refuse_if_leaked(item, "facets", mapped["facets"])
+    _refuse_if_leaked(item, "ruling", mapped["ruling"])
 
 
 def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
@@ -141,8 +150,9 @@ def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
 
     Raises:
         PacketError: The packet is not `v2_ready`, a real item id or long
-            subject key appears in a shipped card, data or text, the epistemic
-            mode is mixed, or `doquet.v2.validate` reports a problem.
+            subject key appears in a shipped card, data, facets, ruling or
+            text, the epistemic mode is mixed, or `doquet.v2.validate`
+            reports a problem.
     """
     ready, _blocking = v2_ready(packet)
     if not ready:

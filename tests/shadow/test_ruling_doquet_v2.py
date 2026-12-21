@@ -386,19 +386,18 @@ def _card_with_text(text: str) -> dict[str, Any]:
 
 
 def test_card_leaking_item_id_refused(tmp_path: Path) -> None:
-    item = _binary("subj-card-leak", adapter="adapter.card.leak")
+    item = _binary("subj-card-leak", adapter="adapter.alpha")
     packet = _packet(tmp_path, [replace(item, card=_card_with_text(item.item_id))])
     with pytest.raises(PacketError) as exc:
         to_ruling_v2(packet)
     message = str(exc.value)
-    assert "adapter.card.leak" in message
-    assert "card" in message
+    assert message == "adapter adapter.alpha cannot ship doquet/2: real identifier in card"
     assert item.item_id not in message
     assert item.subject_key not in message
 
 
 def test_data_leaking_subject_key_refused(tmp_path: Path) -> None:
-    item = _binary("subject-key-long", adapter="adapter.data.leak")
+    item = _binary("subject-key-long", adapter="adapter.beta")
     leak_card = {
         "card": list(CARD["card"]),
         "data": {"item": {"body": item.subject_key}},
@@ -407,8 +406,7 @@ def test_data_leaking_subject_key_refused(tmp_path: Path) -> None:
     with pytest.raises(PacketError) as exc:
         to_ruling_v2(packet)
     message = str(exc.value)
-    assert "adapter.data.leak" in message
-    assert "data" in message
+    assert message == "adapter adapter.beta cannot ship doquet/2: real identifier in data"
     assert item.item_id not in message
     assert item.subject_key not in message
 
@@ -416,7 +414,7 @@ def test_data_leaking_subject_key_refused(tmp_path: Path) -> None:
 def test_sheet_text_leaking_item_id_refused(tmp_path: Path) -> None:
     sheet = _binary(
         "subj-sheet-leak",
-        adapter="adapter.sheet.leak",
+        adapter="adapter.gamma",
         show={"text": "see feat|subj-sheet-leak", "image_svg": "<svg><not-closed"},
     )
     packet = build_packet(
@@ -427,10 +425,36 @@ def test_sheet_text_leaking_item_id_refused(tmp_path: Path) -> None:
     with pytest.raises(PacketError) as exc:
         to_ruling_v2(packet)
     message = str(exc.value)
-    assert "adapter.sheet.leak" in message
-    assert "text" in message
+    assert message == "adapter adapter.gamma cannot ship doquet/2: real identifier in text"
     assert sheet.item_id not in message
     assert sheet.subject_key not in message
+
+
+def test_facets_leaking_subject_key_refused(tmp_path: Path) -> None:
+    key = "subject-key-long"
+    item = replace(
+        _binary(key, adapter="adapter.delta"),
+        feature=key,
+        item_id=f"{key}|{key}",
+    )
+    packet = _packet(tmp_path, [item])
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert message == "adapter adapter.delta cannot ship doquet/2: real identifier in facets"
+    assert item.item_id not in message
+    assert item.subject_key not in message
+
+
+def test_escaped_id_leak_refused(tmp_path: Path) -> None:
+    item = _binary('subj"escaped', adapter="adapter.epsilon")
+    packet = _packet(tmp_path, [replace(item, card=_card_with_text(item.item_id))])
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert message == "adapter adapter.epsilon cannot ship doquet/2: real identifier in card"
+    assert item.item_id not in message
+    assert item.subject_key not in message
 
 
 def test_short_subject_key_not_scanned(tmp_path: Path) -> None:
