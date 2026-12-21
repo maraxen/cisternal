@@ -19,6 +19,7 @@ from cisternal.cli import app
 from cisternal.shadow.ruling.doquet_v2 import client_id_for, to_ruling_v2
 from cisternal.shadow.ruling.packet import (
     Origin,
+    PacketError,
     RulingItem,
     RulingPacket,
     build_packet,
@@ -372,3 +373,99 @@ def test_cli_packet_then_page_reaches_v2(
     summary = json.loads(capsys.readouterr().out)
     assert summary["schema"] == "doquet/2"
     assert _embedded(page_path.read_text(encoding="utf-8"))["schema"] == "doquet/2"
+
+
+def _card_with_text(text: str) -> dict[str, Any]:
+    return {
+        "card": [
+            {"id": "root", "component": "Card", "children": ["t"]},
+            {"id": "t", "component": "Text", "text": text},
+        ],
+        "data": {"item": {"body": "synthetic"}},
+    }
+
+
+def test_card_leaking_item_id_refused(tmp_path: Path) -> None:
+    item = _binary("subj-card-leak", adapter="adapter.card.leak")
+    packet = _packet(tmp_path, [replace(item, card=_card_with_text(item.item_id))])
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert "adapter.card.leak" in message
+    assert "card" in message
+    assert item.item_id not in message
+    assert item.subject_key not in message
+
+
+def test_data_leaking_subject_key_refused(tmp_path: Path) -> None:
+    item = _binary("subject-key-long", adapter="adapter.data.leak")
+    leak_card = {
+        "card": list(CARD["card"]),
+        "data": {"item": {"body": item.subject_key}},
+    }
+    packet = _packet(tmp_path, [replace(item, card=leak_card)])
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert "adapter.data.leak" in message
+    assert "data" in message
+    assert item.item_id not in message
+    assert item.subject_key not in message
+
+
+def test_sheet_text_leaking_item_id_refused(tmp_path: Path) -> None:
+    sheet = _binary(
+        "subj-sheet-leak",
+        adapter="adapter.sheet.leak",
+        show={"text": "see feat|subj-sheet-leak", "image_svg": "<svg><not-closed"},
+    )
+    packet = build_packet(
+        [sheet, _binary("subj-page-ok")],
+        _origin(tmp_path / "logs"),
+    )
+    assert [entry.item_id for entry in packet.sheet_items] == [sheet.item_id]
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert "adapter.sheet.leak" in message
+    assert "text" in message
+    assert sheet.item_id not in message
+    assert sheet.subject_key not in message
+
+
+def test_short_subject_key_not_scanned(tmp_path: Path) -> None:
+    item = _binary("k1", adapter="adapter.short")
+    packet = _packet(tmp_path, [replace(item, card=_card_with_text("label k1"))])
+    doc = to_ruling_v2(packet)
+    assert doc["schema"] == "doquet/2"
+    assert _embedded(render(packet, "page"))["schema"] == "doquet/2"
+
+
+def test_binary_missing_positive_falls_back(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    item = replace(
+        _binary("subj-nopos", adapter="adapter.binary"),
+        answer={"kind": "binary", "negative": "absent"},
+    )
+    packet = _packet(tmp_path, [item])
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        html = render(packet, "page")
+    assert _embedded(html)["schema_version"] == "ruling.v1"
+    messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
+    assert any("adapter.binary" in message for message in messages)
+
+
+def test_tags_missing_tags_falls_back(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    item = replace(
+        _tags("subj-notags", adapter="adapter.tags"),
+        answer={"kind": "tags"},
+    )
+    packet = _packet(tmp_path, [item])
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        html = render(packet, "page")
+    assert _embedded(html)["schema_version"] == "ruling.v1"
+    messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
+    assert any("adapter.tags" in message for message in messages)

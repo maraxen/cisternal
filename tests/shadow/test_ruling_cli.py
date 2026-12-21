@@ -254,3 +254,29 @@ def test_cli_packet_persists_card(
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written["items"][0]["card"] == card
     capsys.readouterr()
+
+
+def test_sheet_summary_has_no_schema(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    packet = build_packet(
+        [_item(0)],
+        Origin(
+            host=socket.gethostname(),
+            store_kind="cisternal_records",
+            store_path=str(tmp_path / "store"),
+            session_id="sess-1",
+            task_id="261215_ruling-cards-base",
+        ),
+    )
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json() + "\n", encoding="utf-8")
+    out = tmp_path / "ruling_sheet.html"
+
+    with pytest.raises(SystemExit) as exit_info:
+        app(["shadow", "sheet", "--packet", str(packet_path), "--out", str(out)])
+    assert exit_info.value.code in (0, None)
+    summary = json.loads(capsys.readouterr().out)
+    assert "schema" not in summary
+    assert summary["mode"] == "sheet"
+    assert out.exists()

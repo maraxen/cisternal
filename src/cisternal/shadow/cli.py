@@ -347,16 +347,14 @@ def _write_ruling_html(packet_path: Path, out: Path, mode: Literal["page", "shee
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
     out_path.write_text(html, encoding="utf-8")
-    schema = "ruling.v1"
-    if mode == "page" and v2_ready(packet)[0]:
-        schema = SCHEMA_V2
-    summary = {
+    summary: dict[str, Any] = {
         "mode": mode,
         "html": str(out_path),
         "items": len(packet.items),
         "sheet_only": len(packet.sheet_only),
-        "schema": schema,
     }
+    if mode == "page":
+        summary["schema"] = SCHEMA_V2 if v2_ready(packet)[0] else "ruling.v1"
     print(json.dumps(summary, indent=2))
 
 

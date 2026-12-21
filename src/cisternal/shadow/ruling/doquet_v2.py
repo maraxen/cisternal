@@ -20,6 +20,7 @@ from cisternal.shadow.ruling.packet import PacketError, RulingItem, RulingPacket
 SCHEMA_V2 = "doquet/2"
 _V2_KINDS = frozenset({"binary", "tags"})
 _DEFAULT_SEVERITIES = ["clear", "mild"]
+_MIN_SUBJECT_KEY_SCAN = 8
 
 
 def client_id_for(packet_id: str, item_id: str) -> str:
@@ -35,11 +36,23 @@ def _answer_kind(item: RulingItem) -> str | None:
     return kind if isinstance(kind, str) else None
 
 
+def _answer_v2_ready(item: RulingItem) -> bool:
+    """True when the answer kind is mappable and its required fields are present."""
+    kind = _answer_kind(item)
+    if kind not in _V2_KINDS or not isinstance(item.answer, dict):
+        return False
+    if kind == "binary":
+        return isinstance(item.answer.get("positive"), str) and isinstance(
+            item.answer.get("negative"), str
+        )
+    return isinstance(item.answer.get("tags"), list)
+
+
 def v2_ready(packet: RulingPacket) -> tuple[bool, list[str]]:
     """Whether every page item can ship as doquet/2.
 
     Returns `(True, [])` when `packet.items` is non-empty and every page item
-    has a card and an answer kind in `{"binary", "tags"}`. Otherwise returns
+    has a card and a well-formed `binary` or `tags` answer. Otherwise returns
     `(False, adapters)` with the sorted distinct adapter names of the items
     that blocked it. Sheet items never block.
     """
@@ -49,7 +62,7 @@ def v2_ready(packet: RulingPacket) -> tuple[bool, list[str]]:
         {
             item.adapter
             for item in packet.items
-            if item.card is None or _answer_kind(item) not in _V2_KINDS
+            if item.card is None or not _answer_v2_ready(item)
         }
     )
     if blocking:
@@ -106,12 +119,30 @@ def _sheet_item(packet: RulingPacket, item: RulingItem) -> dict[str, str]:
     }
 
 
+def _refuse_if_leaked(item: RulingItem, part: str, value: Any) -> None:
+    dumped = json.dumps(value)
+    needles = [item.item_id]
+    if len(item.subject_key) >= _MIN_SUBJECT_KEY_SCAN:
+        needles.append(item.subject_key)
+    for needle in needles:
+        if needle and needle in dumped:
+            raise PacketError(
+                f"adapter {item.adapter} cannot ship doquet/2: real identifier in {part}"
+            )
+
+
+def _scan_page_item(item: RulingItem, mapped: dict[str, Any]) -> None:
+    _refuse_if_leaked(item, "card", mapped["card"])
+    _refuse_if_leaked(item, "data", mapped["data"])
+
+
 def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
     """Return the packet as a validated doquet/2 document.
 
     Raises:
-        PacketError: The packet is not `v2_ready`, the epistemic mode is mixed,
-            or `doquet.v2.validate` reports a problem.
+        PacketError: The packet is not `v2_ready`, a real item id or long
+            subject key appears in a shipped card, data or text, the epistemic
+            mode is mixed, or `doquet.v2.validate` reports a problem.
     """
     ready, _blocking = v2_ready(packet)
     if not ready:
@@ -119,8 +150,16 @@ def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
 
     payload: dict[str, Any] = json.loads(packet.to_json())
     mode = _epistemic_mode([*payload["items"], *payload["sheet_items"]])
-    items = [_page_item(packet, item) for item in packet.items]
-    sheet_items = [_sheet_item(packet, item) for item in packet.sheet_items]
+    items = []
+    for item in packet.items:
+        mapped = _page_item(packet, item)
+        _scan_page_item(item, mapped)
+        items.append(mapped)
+    sheet_items = []
+    for item in packet.sheet_items:
+        mapped_sheet = _sheet_item(packet, item)
+        _refuse_if_leaked(item, "text", mapped_sheet["text"])
+        sheet_items.append(mapped_sheet)
     try:
         result = doquet.v2.packet(
             mode=cast(Literal["blind", "triage"], mode),
