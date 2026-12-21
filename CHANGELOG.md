@@ -5,6 +5,12 @@ All notable changes to cisternal are recorded here. The project is beta: the pub
 but may still change before `1.0`. Entries are written per change and grouped under the release
 that ships them; unreleased work sits under "Unreleased".
 
+## 0.1.20 (2026-12-21)
+
+### Changed
+
+- **Ruling pages can show doquet v2 cards.** The runtime dependency is now `doquet>=0.3,<0.4`. A ruling item may carry an optional v2 card. `cisternal shadow packet` stores the card; the default JSON, the offline sheet, and the v1 page leave it out. `cisternal shadow page` renders a doquet v2 page when every item has a card and a binary or tags answer; otherwise it renders the v1 page and logs which adapter's items lack a card. The page command's JSON summary reports the schema. A v2 page never shows real item ids or subject keys: item ids are derived, and an item whose card, data, facets, ruling, or text repeats its real id, or a subject key of 8 or more characters, is refused and the adapter is named. `cisternal shadow import-labels` maps those derived ids back, so rulings from v1 and v2 pages import the same way. A packet file written with cards cannot be read by cisternal 0.1.19.
+
 ## 0.1.19 (2026-12-17)
 
 ### Fixed
