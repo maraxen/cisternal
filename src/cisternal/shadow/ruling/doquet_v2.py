@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from typing import Any, Literal, cast
 
 import doquet
 import doquet.v2
 
+from cisternal.shadow.ruling.adapters import OwnerRuling
 from cisternal.shadow.ruling.doquet_packet import _epistemic_mode
 from cisternal.shadow.ruling.packet import PacketError, RulingItem, RulingPacket
 
@@ -27,6 +29,30 @@ def client_id_for(packet_id: str, item_id: str) -> str:
     """Return the 16-hex client id derived from `packet_id` and `item_id`."""
     digest = hashlib.sha256((packet_id + "\x1f" + item_id).encode()).hexdigest()
     return digest[:16]
+
+
+def resolve_client_ids(
+    rulings: list[OwnerRuling], packet: RulingPacket
+) -> list[OwnerRuling]:
+    """Return copies whose derived page ids are rewritten to real item ids.
+
+    A ruling whose `item_id` equals `client_id_for(packet.packet_id, real)`
+    for some item in `packet.items` or `packet.sheet_items` is copied with
+    `item_id` set to that real id. Other rulings are left unchanged. The
+    input list and its rulings are not mutated.
+    """
+    derived_to_real = {
+        client_id_for(packet.packet_id, item.item_id): item.item_id
+        for item in [*packet.items, *packet.sheet_items]
+    }
+    resolved: list[OwnerRuling] = []
+    for ruling in rulings:
+        real = derived_to_real.get(ruling.item_id)
+        if real is None:
+            resolved.append(ruling)
+        else:
+            resolved.append(replace(ruling, item_id=real))
+    return resolved
 
 
 def _answer_kind(item: RulingItem) -> str | None:
@@ -188,4 +214,4 @@ def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
     return result
 
 
-__all__ = ["SCHEMA_V2", "client_id_for", "to_ruling_v2", "v2_ready"]
+__all__ = ["SCHEMA_V2", "client_id_for", "resolve_client_ids", "to_ruling_v2", "v2_ready"]

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import socket
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,9 @@ import pytest
 
 import cisternal.shadow.ruling.adapters as adapters_mod
 from cisternal.cli import app
-from cisternal.shadow.ruling.doquet_v2 import client_id_for, to_ruling_v2
+from cisternal.shadow.ruling.adapters import OwnerRuling
+from cisternal.shadow.ruling.doquet_v2 import client_id_for, resolve_client_ids, to_ruling_v2
+from cisternal.shadow.ruling.importer import import_labels
 from cisternal.shadow.ruling.packet import (
     Origin,
     PacketError,
@@ -28,6 +31,8 @@ from cisternal.shadow.ruling.packet import (
 from cisternal.shadow.ruling.render import render
 
 CURRENT = "f" * 64
+PAGE_URL = "https://claude.ai/artifact/test-ruling-page"
+V2_FIXTURE = Path(__file__).parent / "fixtures" / "doquet_v2_record.json"
 LOGGER = "cisternal.shadow.ruling"
 _PACKET_TAG = re.compile(
     r'<script type="application/json" id="(?:mrx-ruling-packet|packet)">(.*?)</script>', re.S
@@ -493,3 +498,148 @@ def test_tags_missing_tags_falls_back(
     assert _embedded(html)["schema_version"] == "ruling.v1"
     messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
     assert any("adapter.tags" in message for message in messages)
+
+
+def _write_channel_doc(out_dir: Path, record: dict[str, Any]) -> None:
+    coll = out_dir / "cisternal_rulings"
+    coll.mkdir(parents=True, exist_ok=True)
+    doc_id = hashlib.sha256(
+        f"{record['packet_id']}\u001f{record['client_id']}".encode()
+    ).hexdigest()[:32]
+    (coll / f"{doc_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _verdict(records: Path, key: str) -> None:
+    records.mkdir(parents=True, exist_ok=True)
+    rec = {
+        "name": "shadow.verdict",
+        "ts": 1.0,
+        "fields": {"feature": "feat", "subject_key": key, "verdict": True, "inputs_sha256": CURRENT},
+    }
+    with (records / "events.verdict.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+@pytest.fixture(autouse=True)
+def _no_pipeline_leak() -> Any:
+    from cisternal.telemetry.pipeline import shutdown_pipeline
+
+    shutdown_pipeline()
+    yield
+    shutdown_pipeline()
+
+
+def _v2_channel_record(packet: RulingPacket, item: RulingItem) -> dict[str, Any]:
+    record = json.loads(V2_FIXTURE.read_text(encoding="utf-8"))
+    derived = client_id_for(packet.packet_id, item.item_id)
+    record["packet_id"] = packet.packet_id
+    record["item_id"] = derived
+    record["client_id"] = derived
+    return record
+
+
+def test_v2_channel_record_imports(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    item = _binary("subj-alpha")
+    _verdict(records, item.subject_key)
+    packet = build_packet([item], _origin(records))
+    record = _v2_channel_record(packet, item)
+    page_item = _embedded(render(packet, "page"))["items"][0]
+    assert record["client_id"] == record["item_id"] == page_item["item_id"]
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert report.imported == [item.item_id]
+    labels = [
+        json.loads(line)["fields"]
+        for p in records.glob("events.*.jsonl")
+        for line in p.read_text(encoding="utf-8").splitlines()
+        if '"shadow.label"' in line
+    ]
+    assert len(labels) == 1
+    assert labels[0]["label_source"] == "owner_confirmed"
+    assert labels[0]["label"] is True
+
+
+def test_v2_record_labels_out(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    item = _binary("subj-alpha")
+    packet = build_packet([item], _origin(records))
+    record = _v2_channel_record(packet, item)
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+    labels_out = tmp_path / "labels.jsonl"
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=labels_out, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert report.imported == [item.item_id]
+    lines = [
+        json.loads(line)
+        for line in labels_out.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(lines) == 1
+    assert lines[0]["fields"]["feature"] == item.feature
+    assert lines[0]["fields"]["subject_key"] == item.subject_key
+
+
+def test_unknown_derived_id_refused(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    item = _binary("subj-alpha")
+    _verdict(records, item.subject_key)
+    packet = build_packet([item], _origin(records))
+    unknown = "0123456789abcdef"
+    assert unknown != client_id_for(packet.packet_id, item.item_id)
+    record = json.loads(V2_FIXTURE.read_text(encoding="utf-8"))
+    record["packet_id"] = packet.packet_id
+    record["item_id"] = unknown
+    record["client_id"] = unknown
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.imported == []
+    assert report.refused[unknown] == "unknown_item"
+    assert unknown in report.refused
+
+
+def test_resolve_client_ids_does_not_mutate(tmp_path: Path) -> None:
+    packet = _packet(tmp_path, [_binary("subj-alpha")])
+    item = packet.items[0]
+    derived = client_id_for(packet.packet_id, item.item_id)
+    ruling = OwnerRuling(
+        item_id=derived,
+        answer={"kind": "binary", "value": "present"},
+        rewrite=None,
+        viewer_id="owner-1",
+        ruled_at="2026-12-15T10:00:00.000Z",
+        doc_version=1,
+        source_path="page",
+        packet_id=packet.packet_id,
+    )
+    rulings = [ruling]
+    before_list = list(rulings)
+    before_ruling = asdict(ruling)
+
+    resolved = resolve_client_ids(rulings, packet)
+
+    assert rulings == before_list
+    assert rulings[0] is ruling
+    assert asdict(ruling) == before_ruling
+    assert resolved[0] is not ruling
+    assert resolved[0].item_id == item.item_id
+    assert ruling.item_id == derived
