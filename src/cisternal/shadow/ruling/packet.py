@@ -51,6 +51,7 @@ class RulingItem:
     answer: dict[str, Any]
     show: dict[str, Any]
     adapter: str
+    card: dict[str, Any] | None = None
 
 
 @dataclass
@@ -67,16 +68,28 @@ class RulingPacket:
     # answerable on the offline sheet. Their ids are also in `sheet_only`.
     sheet_items: list[RulingItem] = field(default_factory=list)
 
-    def to_json(self) -> str:
-        """Serialize to a stable JSON document with `packet_v` first."""
+    def to_json(self, *, include_card: bool = False) -> str:
+        """Serialize to a stable JSON document with `packet_v` first.
+
+        `card` is omitted from each item unless `include_card` is true and the
+        value is not None, so the default document stays readable by older
+        loaders and by the page and sheet renderers.
+        """
+
+        def _item_dict(item: RulingItem) -> dict[str, Any]:
+            raw = asdict(item)
+            if not include_card or raw.get("card") is None:
+                raw.pop("card", None)
+            return raw
+
         payload = {
             "packet_v": self.packet_v,
             "packet_id": self.packet_id,
             "created_at": self.created_at,
             "origin": asdict(self.origin),
-            "items": [asdict(item) for item in self.items],
+            "items": [_item_dict(item) for item in self.items],
             "sheet_only": list(self.sheet_only),
-            "sheet_items": [asdict(item) for item in self.sheet_items],
+            "sheet_items": [_item_dict(item) for item in self.sheet_items],
         }
         return json.dumps(payload, indent=2, sort_keys=True)
 

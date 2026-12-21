@@ -321,7 +321,7 @@ def shadow_packet(
     )
     packet = build_packet(raw_items, origin, cap=limit)
     out_path = out.resolve()
-    out_path.write_text(packet.to_json() + "\n", encoding="utf-8")
+    out_path.write_text(packet.to_json(include_card=True) + "\n", encoding="utf-8")
 
     summary = {
         "packet": str(out_path),

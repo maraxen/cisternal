@@ -247,3 +247,98 @@ def test_packet_without_sheet_items_key_loads_empty(tmp_path: Path) -> None:
     path = tmp_path / "packet.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     assert load_packet(path).sheet_items == []
+
+
+_CARD = {"card": [{"kind": "text"}], "data": {}}
+
+
+def _item_with_card(i: int, *, probe: bool = False) -> RulingItem:
+    base = _item(i, probe=probe)
+    return RulingItem(
+        item_id=base.item_id,
+        feature=base.feature,
+        subject_key=base.subject_key,
+        is_probe=base.is_probe,
+        inputs_sha256=base.inputs_sha256,
+        answer=base.answer,
+        show=base.show,
+        adapter=base.adapter,
+        card=_CARD,
+    )
+
+
+def test_to_json_omits_card_by_default() -> None:
+    packet = build_packet([_item_with_card(0)], ORIGIN)
+    assert "card" not in json.loads(packet.to_json())["items"][0]
+
+
+def test_to_json_include_card_roundtrip(tmp_path: Path) -> None:
+    packet = build_packet([_item_with_card(0), _item(1)], ORIGIN)
+    path = tmp_path / "packet.json"
+    path.write_text(packet.to_json(include_card=True), encoding="utf-8")
+    loaded = load_packet(path)
+    assert loaded == packet
+    by_id = {it.item_id: it for it in loaded.items}
+    assert by_id["feat|k0"].card == _CARD
+    assert by_id["feat|k1"].card is None
+
+
+def test_card_key_written_only_when_set() -> None:
+    packet = build_packet([_item(0), _item(1)], ORIGIN)
+    assert packet.to_json(include_card=True) == packet.to_json()
+
+
+def test_load_old_packet_without_card(tmp_path: Path) -> None:
+    # 0.1.19 packets have no `card` key on items or sheet items.
+    old = {
+        "packet_v": 1,
+        "packet_id": "pkt_oldshape0001",
+        "created_at": "2026-12-21T00:00:00+00:00",
+        "origin": {
+            "host": "test-host",
+            "store_kind": "file",
+            "store_path": "/tmp/store",
+            "session_id": "sess-1",
+            "task_id": "261124_shadow-ruling-ui",
+        },
+        "items": [
+            {
+                "item_id": "feat|k0",
+                "feature": "feat",
+                "subject_key": "k0",
+                "is_probe": False,
+                "inputs_sha256": "0" * 64,
+                "answer": {
+                    "kind": "binary",
+                    "positive": "present",
+                    "negative": "absent",
+                },
+                "show": {"text": "text 0"},
+                "adapter": "maraxiom.prose",
+            }
+        ],
+        "sheet_only": ["feat|k1"],
+        "sheet_items": [
+            {
+                "item_id": "feat|k1",
+                "feature": "feat",
+                "subject_key": "k1",
+                "is_probe": False,
+                "inputs_sha256": "0" * 64,
+                "answer": {
+                    "kind": "binary",
+                    "positive": "present",
+                    "negative": "absent",
+                },
+                "show": {"text": "text 1"},
+                "adapter": "maraxiom.prose",
+            }
+        ],
+    }
+    path = tmp_path / "packet.json"
+    path.write_text(json.dumps(old), encoding="utf-8")
+    loaded = load_packet(path)
+    assert loaded.items
+    assert all(it.card is None for it in loaded.items)
+    assert loaded.sheet_items
+    assert all(it.card is None for it in loaded.sheet_items)
