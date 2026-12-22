@@ -299,7 +299,7 @@ def test_load_old_packet_without_card(tmp_path: Path) -> None:
             "store_kind": "file",
             "store_path": "/tmp/store",
             "session_id": "sess-1",
-            "task_id": "261124_shadow-ruling-ui",
+            "task_id": "000000_example",
         },
         "items": [
             {
@@ -314,7 +314,7 @@ def test_load_old_packet_without_card(tmp_path: Path) -> None:
                     "negative": "absent",
                 },
                 "show": {"text": "text 0"},
-                "adapter": "maraxiom.prose",
+                "adapter": "example.adapter",
             }
         ],
         "sheet_only": ["feat|k1"],
@@ -331,7 +331,7 @@ def test_load_old_packet_without_card(tmp_path: Path) -> None:
                     "negative": "absent",
                 },
                 "show": {"text": "text 1"},
-                "adapter": "maraxiom.prose",
+                "adapter": "example.adapter",
             }
         ],
     }

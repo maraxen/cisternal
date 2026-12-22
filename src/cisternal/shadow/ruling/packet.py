@@ -52,6 +52,13 @@ class RulingItem:
     show: dict[str, Any]
     adapter: str
     card: dict[str, Any] | None = None
+    """Optional doquet v2 card.
+
+    Shape: `{"card": [<doquet catalog components>], "data": {...}}`.
+    cisternal sets the item id, ruling and facets when it builds the page.
+    The page is v2 only when every page item has a card. A card must not
+    repeat any item's real id or subject key.
+    """
 
 
 @dataclass

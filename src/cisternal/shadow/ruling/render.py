@@ -67,7 +67,7 @@ def _render_page(packet: RulingPacket) -> str:
     if any(item.card is not None for item in packet.items):
         for adapter in blocking:
             _log.warning(
-                "ruling page falls back to doquet v1: adapter %s has items without a v2 card",
+                "ruling page falls back to doquet v1: adapter %s has items without a v2 card or with an answer kind other than binary or tags",
                 adapter,
             )
     return doquet.standalone_page(to_ruling_v1(packet))

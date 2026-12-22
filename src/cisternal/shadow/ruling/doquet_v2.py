@@ -96,38 +96,61 @@ def v2_ready(packet: RulingPacket) -> tuple[bool, list[str]]:
     return True, []
 
 
+def _present_fields(answer: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {key: answer[key] for key in keys if key in answer}
+
+
 def _ruling_for(item: RulingItem) -> dict[str, Any]:
     answer = item.answer
     kind = answer["kind"]
+    display = ("labels", "swipe", "irreversible", "note")
     if kind == "binary":
-        return doquet.v2.rulings.binary(answer["positive"], answer["negative"])
+        return doquet.v2.rulings.binary(
+            answer["positive"],
+            answer["negative"],
+            **_present_fields(answer, display),
+        )
     if kind == "tags":
+        extra = _present_fields(answer, (*display, "default_verdicts", "default_rewrite"))
+        extra["allow_rewrite"] = answer.get("allow_rewrite")
         return doquet.v2.rulings.tags(
             answer["tags"],
             answer.get("severities") or list(_DEFAULT_SEVERITIES),
-            allow_rewrite=bool(answer.get("allow_rewrite")),
+            **extra,
         )
     raise PacketError(f"unmapped answer kind {kind!r} for doquet/2")
 
 
+def _adapter_error(adapter: str, detail: str) -> PacketError:
+    return PacketError(f"adapter {adapter} cannot ship doquet/2: {detail}")
+
+
 def _page_item(packet: RulingPacket, item: RulingItem) -> dict[str, Any]:
     payload = item.card
-    if not isinstance(payload, dict) or "card" not in payload:
-        raise PacketError(f"item {item.item_id!r} is missing a v2 card")
-    data = payload.get("data", {})
-    if not isinstance(data, dict):
-        data = {}
-    card = payload["card"]
+    if not isinstance(payload, dict):
+        raise _adapter_error(item.adapter, "card is not an object")
+    card = payload.get("card")
     if not isinstance(card, list):
-        raise PacketError(f"item {item.item_id!r} card payload must be a list")
-    return doquet.v2.item(
-        item_id=client_id_for(packet.packet_id, item.item_id),
-        inputs_sha256=item.inputs_sha256,
-        ruling=_ruling_for(item),
-        card=card,
-        data=data,
-        facets={"feature": item.feature, "adapter": item.adapter},
-    )
+        raise _adapter_error(item.adapter, "card payload must be a list")
+    if "data" in payload:
+        data = payload["data"]
+        if not isinstance(data, dict):
+            raise _adapter_error(item.adapter, "card data must be an object")
+    else:
+        data = {}
+    try:
+        return doquet.v2.item(
+            item_id=client_id_for(packet.packet_id, item.item_id),
+            inputs_sha256=item.inputs_sha256,
+            ruling=_ruling_for(item),
+            card=card,
+            data=data,
+            facets={"feature": item.feature, "adapter": item.adapter},
+        )
+    except PacketError:
+        raise
+    except Exception as exc:
+        raise _adapter_error(item.adapter, str(exc)) from exc
 
 
 def _sheet_text(item: RulingItem) -> str:
@@ -149,52 +172,125 @@ def _needle_forms(needle: str) -> tuple[str, str]:
     return needle, json.dumps(needle)[1:-1]
 
 
-def _refuse_if_leaked(item: RulingItem, part: str, value: Any) -> None:
+def _packet_needles(packet: RulingPacket) -> list[tuple[str, str]]:
+    """Raw and JSON-escaped forms of every real id and long subject key."""
+    needles: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for item in [*packet.items, *packet.sheet_items]:
+        candidates = [item.item_id]
+        if len(item.subject_key) >= _MIN_SUBJECT_KEY_SCAN:
+            candidates.append(item.subject_key)
+        for needle in candidates:
+            if not needle or needle in seen:
+                continue
+            seen.add(needle)
+            needles.append(_needle_forms(needle))
+    return needles
+
+
+def _refuse_if_leaked(
+    adapter: str | None,
+    part: str,
+    value: Any,
+    needles: list[tuple[str, str]],
+) -> None:
     dumped = json.dumps(value)
-    needles = [item.item_id]
-    if len(item.subject_key) >= _MIN_SUBJECT_KEY_SCAN:
-        needles.append(item.subject_key)
-    for needle in needles:
-        if not needle:
-            continue
-        raw, escaped = _needle_forms(needle)
+    for raw, escaped in needles:
         if raw in dumped or escaped in dumped:
+            if adapter is None:
+                raise PacketError(f"cannot ship doquet/2: real identifier in {part}")
             raise PacketError(
-                f"adapter {item.adapter} cannot ship doquet/2: real identifier in {part}"
+                f"adapter {adapter} cannot ship doquet/2: real identifier in {part}"
             )
 
 
-def _scan_page_item(item: RulingItem, mapped: dict[str, Any]) -> None:
-    _refuse_if_leaked(item, "card", mapped["card"])
-    _refuse_if_leaked(item, "data", mapped["data"])
-    _refuse_if_leaked(item, "facets", mapped["facets"])
-    _refuse_if_leaked(item, "ruling", mapped["ruling"])
+def _scan_page_item(
+    item: RulingItem, mapped: dict[str, Any], needles: list[tuple[str, str]]
+) -> None:
+    _refuse_if_leaked(item.adapter, "card", mapped["card"], needles)
+    _refuse_if_leaked(item.adapter, "data", mapped["data"], needles)
+    _refuse_if_leaked(item.adapter, "facets", mapped["facets"], needles)
+    _refuse_if_leaked(item.adapter, "ruling", mapped["ruling"], needles)
+
+
+def _adapter_from_path(packet: RulingPacket, path: str) -> str | None:
+    for prefix, collection in (
+        ("$.items[", packet.items),
+        ("$.sheet_items[", packet.sheet_items),
+    ):
+        if not path.startswith(prefix):
+            continue
+        index_text, sep, _rest = path[len(prefix) :].partition("]")
+        if sep and index_text.isdigit():
+            index = int(index_text)
+            if 0 <= index < len(collection):
+                return collection[index].adapter
+    return None
+
+
+def _wrap_doquet_failure(
+    packet: RulingPacket,
+    exc: BaseException,
+    *,
+    items: list[dict[str, Any]],
+    sheet_items: list[dict[str, str]],
+    mode: str,
+) -> PacketError:
+    adapter: str | None = None
+    for index, item in enumerate(packet.items):
+        try:
+            doquet.v2.packet(
+                mode=cast(Literal["blind", "triage"], mode),
+                items=[items[index]],
+                packet_id=packet.packet_id,
+                created_at=packet.created_at,
+            )
+        except Exception:
+            adapter = item.adapter
+            break
+    if adapter is None:
+        problems = doquet.v2.validate(
+            {
+                "schema": SCHEMA_V2,
+                "epistemic_mode": mode,
+                "packet_id": packet.packet_id,
+                "items": items,
+                "sheet_items": sheet_items,
+            }
+        )
+        if problems:
+            adapter = _adapter_from_path(packet, problems[0].path)
+    if adapter is not None:
+        return _adapter_error(adapter, str(exc))
+    return PacketError(str(exc))
 
 
 def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
     """Return the packet as a validated doquet/2 document.
 
     Raises:
-        PacketError: The packet is not `v2_ready`, a real item id or long
-            subject key appears in a shipped card, data, facets, ruling or
-            text, the epistemic mode is mixed, or `doquet.v2.validate`
-            reports a problem.
+        PacketError: The packet is not `v2_ready`, a card is malformed, a
+            real item id or long subject key appears in a shipped card,
+            data, facets, ruling, text or the finished packet, the
+            epistemic mode is mixed, or `doquet.v2.validate` reports a
+            problem.
     """
     ready, _blocking = v2_ready(packet)
     if not ready:
         raise PacketError("packet is not ready for doquet/2")
 
+    needles = _packet_needles(packet)
     payload: dict[str, Any] = json.loads(packet.to_json())
     mode = _epistemic_mode([*payload["items"], *payload["sheet_items"]])
     items = []
     for item in packet.items:
         mapped = _page_item(packet, item)
-        _scan_page_item(item, mapped)
+        _scan_page_item(item, mapped, needles)
         items.append(mapped)
     sheet_items = []
     for item in packet.sheet_items:
         mapped_sheet = _sheet_item(packet, item)
-        _refuse_if_leaked(item, "text", mapped_sheet["text"])
+        _refuse_if_leaked(item.adapter, "text", mapped_sheet["text"], needles)
         sheet_items.append(mapped_sheet)
     try:
         result = doquet.v2.packet(
@@ -204,13 +300,24 @@ def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
             created_at=packet.created_at,
             sheet_items=sheet_items,
         )
-    except doquet.PacketError as exc:
-        raise PacketError(str(exc)) from exc
+    except Exception as exc:
+        raise _wrap_doquet_failure(
+            packet, exc, items=items, sheet_items=sheet_items, mode=mode
+        ) from exc
 
-    problems = doquet.v2.validate(result)
+    _refuse_if_leaked(None, "packet", result, needles)
+
+    try:
+        problems = doquet.v2.validate(result)
+    except Exception as exc:
+        raise PacketError(str(exc)) from exc
     if problems:
         first = problems[0]
-        raise PacketError(f"{first.code} at {first.path}")
+        adapter = _adapter_from_path(packet, first.path)
+        detail = f"{first.code} at {first.path}"
+        if adapter is not None:
+            raise _adapter_error(adapter, detail)
+        raise PacketError(detail)
     return result
 
 

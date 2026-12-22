@@ -18,6 +18,7 @@ import pytest
 import cisternal.shadow.ruling.adapters as adapters_mod
 from cisternal.cli import app
 from cisternal.shadow.ruling.adapters import OwnerRuling
+from cisternal.shadow.ruling.doquet_packet import to_ruling_v1
 from cisternal.shadow.ruling.doquet_v2 import client_id_for, resolve_client_ids, to_ruling_v2
 from cisternal.shadow.ruling.importer import import_labels
 from cisternal.shadow.ruling.packet import (
@@ -59,7 +60,7 @@ def _origin(records: Path) -> Origin:
         store_kind="cisternal_records",
         store_path=str(records.resolve()),
         session_id="sess-1",
-        task_id="261124_shadow-ruling-ui",
+        task_id="000000_example",
     )
 
 
@@ -184,6 +185,51 @@ def test_tags_without_severities_defaults(tmp_path: Path) -> None:
     assert doquet.v2.validate(doc) == []
 
 
+def test_v2_ruling_keeps_answer_fields(tmp_path: Path) -> None:
+    binary = replace(
+        _binary("subj-fields-bin", adapter="example.adapter"),
+        answer={
+            "kind": "binary",
+            "positive": "present",
+            "negative": "absent",
+            "labels": {"present": "Real bug", "absent": "Noise"},
+            "swipe": {"left": "absent", "right": "present"},
+            "irreversible": ["present"],
+            "note": "optional",
+        },
+    )
+    tags = replace(
+        _tags("subj-fields-tags", adapter="example.adapter"),
+        answer={
+            "kind": "tags",
+            "tags": ["hype", "jargon"],
+            "severities": ["clear", "mild"],
+            "allow_rewrite": True,
+            "labels": {"hype": "Hype", "jargon": "Jargon"},
+            "swipe": {"left": "hype", "right": "jargon"},
+            "irreversible": ["hype"],
+            "note": "required",
+            "default_verdicts": {"hype": "mild"},
+            "default_rewrite": "rewrite me",
+        },
+    )
+    packet = _packet(tmp_path, [binary, tags])
+    v1_items = to_ruling_v1(packet)["items"]
+    v2_items = to_ruling_v2(packet)["items"]
+    binary_keys = ("labels", "swipe", "irreversible", "note")
+    tags_keys = (*binary_keys, "allow_rewrite", "default_verdicts", "default_rewrite")
+    for key in binary_keys:
+        assert v2_items[0]["ruling"][key] == v1_items[0]["answer"][key]
+    for key in tags_keys:
+        assert v2_items[1]["ruling"][key] == v1_items[1]["answer"][key]
+
+
+def test_tags_without_allow_rewrite_keeps_default(tmp_path: Path) -> None:
+    packet = _packet(tmp_path, [_tags("subj-tags")])
+    ruling = to_ruling_v2(packet)["items"][0]["ruling"]
+    assert "allow_rewrite" not in ruling
+
+
 def test_mixed_cards_fall_back_to_v1(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -201,6 +247,11 @@ def test_mixed_cards_fall_back_to_v1(
     messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
     assert any("adapter.without.card" in message for message in messages)
     assert not any("adapter.with.card" in message for message in messages)
+    assert any(
+        "has items without a v2 card or with an answer kind other than binary or tags"
+        in message
+        for message in messages
+    )
 
 
 def test_unmapped_kind_falls_back_to_v1(
@@ -216,6 +267,11 @@ def test_unmapped_kind_falls_back_to_v1(
     assert _embedded(html)["schema_version"] == "ruling.v1"
     messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
     assert any("adapter.classify" in message for message in messages)
+    assert any(
+        "has items without a v2 card or with an answer kind other than binary or tags"
+        in message
+        for message in messages
+    )
 
 
 def test_no_cards_no_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -364,7 +420,7 @@ def test_cli_packet_then_page_reaches_v2(
                 "--session-id",
                 "sess-1",
                 "--task-id",
-                "261124_shadow-ruling-ui",
+                "000000_example",
             ]
         )
     assert exit_info.value.code in (0, None)
@@ -462,6 +518,62 @@ def test_escaped_id_leak_refused(tmp_path: Path) -> None:
     assert item.subject_key not in message
 
 
+def test_cross_item_leak_refused(tmp_path: Path) -> None:
+    item_a = _binary("subjalpha1", adapter="example.alpha")
+    item_b = _binary("subjbravo22", adapter="example.bravo")
+    leak_card = {
+        "card": list(CARD["card"]),
+        "data": {"item": {"body": f"see also {item_b.item_id}"}},
+    }
+    packet = _packet(tmp_path, [replace(item_a, card=leak_card), item_b])
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert message == "adapter example.alpha cannot ship doquet/2: real identifier in data"
+    assert item_a.item_id not in message
+    assert item_b.item_id not in message
+    assert item_a.subject_key not in message
+    assert item_b.subject_key not in message
+
+
+def test_non_dict_card_data_refused(tmp_path: Path) -> None:
+    item = replace(
+        _binary("subj-bad-data", adapter="example.adapter"),
+        card={"card": list(CARD["card"]), "data": ["body"]},
+    )
+    packet = _packet(tmp_path, [item])
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert "example.adapter" in message
+    assert item.item_id not in message
+    assert item.subject_key not in message
+
+
+def test_malformed_card_names_adapter(tmp_path: Path) -> None:
+    cases: list[object] = [
+        ["not", "a", "dict"],
+        {},
+        {"card": "x"},
+        {
+            "card": [{"id": "t", "component": "Text", "text": "hi"}],
+            "data": {"item": {"body": "synthetic"}},
+        },
+    ]
+    for card in cases:
+        item = replace(
+            _binary("subj-bad-card", adapter="example.adapter"),
+            card=card,  # type: ignore[arg-type]
+        )
+        packet = _packet(tmp_path, [item])
+        with pytest.raises(PacketError) as exc:
+            to_ruling_v2(packet)
+        message = str(exc.value)
+        assert "example.adapter" in message
+        assert item.item_id not in message
+        assert item.subject_key not in message
+
+
 def test_short_subject_key_not_scanned(tmp_path: Path) -> None:
     item = _binary("k1", adapter="adapter.short")
     packet = _packet(tmp_path, [replace(item, card=_card_with_text("label k1"))])
@@ -483,6 +595,11 @@ def test_binary_missing_positive_falls_back(
     assert _embedded(html)["schema_version"] == "ruling.v1"
     messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
     assert any("adapter.binary" in message for message in messages)
+    assert any(
+        "has items without a v2 card or with an answer kind other than binary or tags"
+        in message
+        for message in messages
+    )
 
 
 def test_tags_missing_tags_falls_back(
@@ -498,6 +615,11 @@ def test_tags_missing_tags_falls_back(
     assert _embedded(html)["schema_version"] == "ruling.v1"
     messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
     assert any("adapter.tags" in message for message in messages)
+    assert any(
+        "has items without a v2 card or with an answer kind other than binary or tags"
+        in message
+        for message in messages
+    )
 
 
 def _write_channel_doc(out_dir: Path, record: dict[str, Any]) -> None:
@@ -643,3 +765,130 @@ def test_resolve_client_ids_does_not_mutate(tmp_path: Path) -> None:
     assert resolved[0] is not ruling
     assert resolved[0].item_id == item.item_id
     assert ruling.item_id == derived
+
+
+def test_v2_owner_skip_is_deferred(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    item = _binary("subj-skip")
+    _verdict(records, item.subject_key)
+    packet = build_packet([item], _origin(records))
+    record = _v2_channel_record(packet, item)
+    record.update(answer={"skipped": True}, skipped=True)
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.imported == []
+    assert report.deferred == [item.item_id]
+    assert report.still_open == [item.item_id]
+    assert report.refused == {}
+
+
+def test_v2_sheet_item_record_imports(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    sheet = _binary(
+        "subj-sheet-imp",
+        show={"text": "sheet only text", "image_svg": "<svg><not-closed"},
+    )
+    page = _binary("subj-page-imp")
+    _verdict(records, sheet.subject_key)
+    _verdict(records, page.subject_key)
+    packet = build_packet([sheet, page], _origin(records))
+    assert [entry.item_id for entry in packet.sheet_items] == [sheet.item_id]
+    record = _v2_channel_record(packet, packet.sheet_items[0])
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert report.imported == [sheet.item_id]
+
+
+def test_v1_and_v2_records_import_together(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    item_v1 = _binary("subj-v1-imp")
+    item_v2 = _binary("subj-v2-imp")
+    _verdict(records, item_v1.subject_key)
+    _verdict(records, item_v2.subject_key)
+    packet = build_packet([item_v1, item_v2], _origin(records))
+    v1_record = json.loads(V2_FIXTURE.read_text(encoding="utf-8"))
+    v1_record["packet_id"] = packet.packet_id
+    v1_record["item_id"] = item_v1.item_id
+    v1_record["client_id"] = item_v1.item_id
+    v2_record = _v2_channel_record(packet, item_v2)
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, v1_record)
+    _write_channel_doc(out_dir, v2_record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert sorted(report.imported) == sorted([item_v1.item_id, item_v2.item_id])
+
+
+def test_v2_tags_record_reaches_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[OwnerRuling]] = []
+
+    class _TagsAdapter:
+        name = "example.tags"
+        store_kind = "example_store"
+
+        def open_items(self, store: Path, limit: int) -> list[RulingItem]:
+            return []
+
+        def import_rulings(
+            self,
+            rulings: list[OwnerRuling],
+            packet: RulingPacket,
+            *,
+            page_url: str | None = None,
+        ) -> adapters_mod.ImportReport:
+            calls.append(list(rulings))
+            return adapters_mod.ImportReport(imported=[ruling.item_id for ruling in rulings])
+
+    class _EP:
+        name = "example.tags"
+
+        def load(self) -> type[_TagsAdapter]:
+            return _TagsAdapter
+
+    monkeypatch.setattr(
+        adapters_mod,
+        "entry_points",
+        lambda group: [_EP()] if group == adapters_mod.ADAPTER_GROUP else [],
+    )
+
+    records = tmp_path / "logs"
+    records.mkdir()
+    item = _tags("subj-tags-imp", adapter="example.tags")
+    packet = build_packet([item], _origin(records))
+    record = _v2_channel_record(packet, item)
+    record["answer"] = {"tags": {"hype": "mild"}}
+    record["rewrite"] = "please rewrite"
+    out_dir = tmp_path / "page_export"
+    _write_channel_doc(out_dir, record)
+
+    report = import_labels(
+        out_dir, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert report.imported == [item.item_id]
+    assert len(calls) == 1
+    assert calls[0][0].item_id == item.item_id
+    assert calls[0][0].answer == {"tags": {"hype": "mild"}}
+    assert calls[0][0].rewrite == "please rewrite"

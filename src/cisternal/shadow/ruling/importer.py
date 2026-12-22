@@ -179,6 +179,9 @@ def _read_with_packets(
 def read_rulings(source: Path) -> tuple[list[OwnerRuling], Literal["page", "sheet"]]:
     """Read rulings from a page export directory or a sheet `labels.json` file.
 
+    Page rulings from a v2 page carry derived item ids. `import_labels` maps
+    those ids back to the packet's real item ids.
+
     Raises:
         ImportUsageError: The source is missing or a document is malformed.
     """
