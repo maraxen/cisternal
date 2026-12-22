@@ -20,6 +20,7 @@ import doquet
 from cisternal.shadow.mode_state import GateCheckError, check_mode_state
 from cisternal.shadow.resolution import ResolutionError, resolve_log_dir
 from cisternal.shadow.ruling.adapters import load_adapter
+from cisternal.shadow.ruling.doquet_v2 import SCHEMA_V2, v2_ready
 from cisternal.shadow.ruling.importer import ImportUsageError, import_labels, report_dict
 from cisternal.shadow.ruling.packet import (
     DEFAULT_CAP,
@@ -321,7 +322,7 @@ def shadow_packet(
     )
     packet = build_packet(raw_items, origin, cap=limit)
     out_path = out.resolve()
-    out_path.write_text(packet.to_json() + "\n", encoding="utf-8")
+    out_path.write_text(packet.to_json(include_card=True) + "\n", encoding="utf-8")
 
     summary = {
         "packet": str(out_path),
@@ -346,12 +347,14 @@ def _write_ruling_html(packet_path: Path, out: Path, mode: Literal["page", "shee
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
     out_path.write_text(html, encoding="utf-8")
-    summary = {
+    summary: dict[str, Any] = {
         "mode": mode,
         "html": str(out_path),
         "items": len(packet.items),
         "sheet_only": len(packet.sheet_only),
     }
+    if mode == "page":
+        summary["schema"] = SCHEMA_V2 if v2_ready(packet)[0] else "ruling.v1"
     print(json.dumps(summary, indent=2))
 
 

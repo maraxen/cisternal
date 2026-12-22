@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from cisternal.shadow.resolution import ResolutionError, resolve_log_dir
 from cisternal.shadow.ruling.adapters import ImportReport, OwnerRuling, RulingAdapter, load_adapter
+from cisternal.shadow.ruling.doquet_v2 import resolve_client_ids
 from cisternal.shadow.ruling.packet import RulingPacket
 from cisternal.shadow.ruling.records_adapter import (
     ADAPTER_NAME as RECORDS_ADAPTER_NAME,
@@ -178,6 +179,9 @@ def _read_with_packets(
 def read_rulings(source: Path) -> tuple[list[OwnerRuling], Literal["page", "sheet"]]:
     """Read rulings from a page export directory or a sheet `labels.json` file.
 
+    Page rulings from a v2 page carry derived item ids. `import_labels` maps
+    those ids back to the packet's real item ids.
+
     Raises:
         ImportUsageError: The source is missing or a document is malformed.
     """
@@ -262,6 +266,11 @@ def import_labels(
         ResolutionError: The records directory cannot be resolved.
     """
     entries, mode = _read_with_packets(Path(source))
+    resolved = resolve_client_ids([ruling for _packet_id, ruling in entries], packet)
+    entries = [
+        (packet_id, ruling)
+        for (packet_id, _original), ruling in zip(entries, resolved, strict=True)
+    ]
     if mode == "sheet" and not confirm_owner:
         raise ImportUsageError(
             "sheet import writes owner_confirmed labels; pass --confirm-owner"

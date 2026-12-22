@@ -1,0 +1,12 @@
+{
+  "item_id": "0000000000000000",
+  "client_id": "0000000000000000",
+  "packet_id": "pkt_0123456789abcdef",
+  "inputs_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "answer": {"kind": "binary", "value": "present"},
+  "rewrite": null,
+  "viewer_id": "owner-1",
+  "ruled_at": "2026-12-15T10:00:00.000Z",
+  "rev": 1,
+  "epistemic_mode": "blind"
+}
