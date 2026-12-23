@@ -366,7 +366,7 @@ def test_boolean_where_a_number_belongs_is_refused(private_keys, verifier) -> No
     assert refused_reason(verifier, headers(token=token)) == "invalid_signature_or_claims"
 
 
-# --- Time bounds: skew, lifetime and iat age ----------------------------------------------
+# --- Time bounds: skew and time left on the token -----------------------------------------
 
 
 def test_exp_at_the_skew_boundary_is_accepted(private_keys, verifier) -> None:
@@ -394,24 +394,30 @@ def test_iat_future(private_keys, verifier) -> None:
     assert refused_reason(verifier, headers(token=token)) == "iat_future"
 
 
-def test_lifetime_over_one_hour(private_keys, verifier) -> None:
-    token = sign(private_keys, claims={"exp": NOW - 10 + 3601, "iat": NOW - 10})
+def test_iat_seven_days_old_with_short_remaining_life_is_accepted(private_keys, verifier) -> None:
+    # Cloudflare Access Managed OAuth keeps iat at the first sign-in; each refresh moves exp.
+    token = sign(private_keys, claims={"iat": NOW - 7 * 86400, "exp": NOW + 900})
+    assert verify(verifier, headers(token=token)).subject == ALLOWED_EMAIL
+
+
+def test_two_hours_of_life_left_is_refused(private_keys, verifier) -> None:
+    token = sign(private_keys, claims={"iat": NOW, "exp": NOW + 7200})
+    assert refused_reason(verifier, headers(token=token)) == "lifetime_exceeded"
+
+
+def test_remaining_life_at_the_limit_plus_skew_is_accepted(private_keys, verifier) -> None:
+    token = sign(private_keys, claims={"iat": NOW, "exp": NOW + 3600 + 60})
+    assert verify(verifier, headers(token=token)).subject == ALLOWED_EMAIL
+
+
+def test_remaining_life_just_over_the_limit_plus_skew_is_refused(private_keys, verifier) -> None:
+    token = sign(private_keys, claims={"iat": NOW, "exp": NOW + 3600 + 61})
     assert refused_reason(verifier, headers(token=token)) == "lifetime_exceeded"
 
 
 def test_exp_before_iat_is_lifetime_exceeded(private_keys, verifier) -> None:
     token = sign(private_keys, claims={"exp": NOW - 20, "iat": NOW - 10})
     assert refused_reason(verifier, headers(token=token)) == "lifetime_exceeded"
-
-
-def test_iat_older_than_thirty_minutes(private_keys, verifier) -> None:
-    token = sign(private_keys, claims={"iat": NOW - 1801, "exp": NOW + 1799})
-    assert refused_reason(verifier, headers(token=token)) == "iat_too_old"
-
-
-def test_iat_at_thirty_minutes_is_accepted(private_keys, verifier) -> None:
-    token = sign(private_keys, claims={"iat": NOW - 1800, "exp": NOW + 1800})
-    assert verify(verifier, headers(token=token)).subject == ALLOWED_EMAIL
 
 
 # --- Identity claims -----------------------------------------------------------------------
