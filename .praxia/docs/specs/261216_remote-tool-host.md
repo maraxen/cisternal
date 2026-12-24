@@ -44,9 +44,11 @@ Lane C in the praxia repo) and must not delay it.
   The checks match `praxia-mcp-remote` (`praxia/crates/praxia-mcp-remote/src/auth/access.rs:139-189`, `:337-416`) one for one:
   - exactly one `Host` header, equal to the configured hostname, and exactly one `Cf-Access-Jwt-Assertion` header, which must not be empty (duplicates are refused);
   - `alg` RS256 only, a non-empty known `kid`, a signature that checks against the team JWKS (cached up to 1 hour, refetched at most once a minute);
-  - required claims `exp`, `nbf`, `iat`, `iss`, `aud` and `sub`; `iss` and `aud` match; 60 s of skew on `exp`, `nbf` and `iat`; `exp` not before `iat`; `exp - iat` at most 3600 s; `iat` at most 1800 s old;
+  - required claims `exp`, `nbf`, `iat`, `iss`, `aud` and `sub`; `iss` and `aud` match; 60 s of skew on `exp`, `nbf` and `iat`; `exp` not before `iat`; time left on the token (`exp - now`) at most 3600 s plus the 60 s skew (`PERSON_MAX_REMAINING_SECS`); no limit on the age of `iat`;
   - exactly one identity claim: a token with both `email` and `common_name` is refused, a token with only `common_name` (a service token) is refused (D12), and a token with neither is refused;
   - `type` is `app`; the email is non-empty with no whitespace, is lower-cased with no plus-address folding, and must be in `allowed_emails`; the optional `policy_id` allowlist applies.
+
+  **Revised 2026-12-23.** The two lifetime rules above were replaced by one limit on the time left on the token. Cloudflare Access Managed OAuth keeps `iat` at the first sign-in and gives each refreshed token a new `exp` about 900 s ahead (observed: `iat` 1798047179, `exp` 1798055133). Under the old rules every refreshed token was refused once 30 minutes had passed since sign-in, so the owner's sign-in broke. The gateway now refuses only when `exp - now > 3600 + 60` (`PERSON_MAX_REMAINING_SECS`, `CLOCK_SKEW_SECS`), keeps `iat` required and not in the future, and drops the sign-in age limit with no replacement. praxia-mcp-remote got the same change on the same day.
 
   The `Authorization` header and `cf-access-authenticated-user-email` are ignored. A bad JWT gets 401, a valid JWT with an email not on the list gets 403, and 503 comes back when keys cannot be fetched and the cache is more than an hour old.
 - FR-3: The gateway starts each enabled plugin's MCP server as a stdio child process and serves its tools under the plugin's name as a prefix.
@@ -178,7 +180,7 @@ paths are relative to this repo. The praxia spec lines are from `origin/main` at
 | A20 | A second self-hosted Access application on its own hostname, in front of a cloudflared tunnel, can live in the same Zero Trust team as the ledger server's application and adds the same Cf-Access-Jwt-Assertion header. | yes | unverified | deferred: needs the owner's Cloudflare account; checked in Task 8 |
 | A21 | Cloudflare Access sends the identity only in Cf-Access-Jwt-Assertion and does not forward the client's Authorization header on the OAuth path. | yes | verified | read: praxia/.praxia/docs/specs/261201_remote-praxia-mcp-server.md:238 |
 | A22 | FastMCP's built-in bearer auth reads only the Authorization header, so the gateway needs its own middleware for the Access header. | yes | verified | read: myxcel/.venv/lib/python3.13/site-packages/fastmcp/server/auth/middleware.py:76-83 |
-| A23 | The praxia-mcp-remote verifier rules are the ones to port: single Host and JWT headers, RS256 only, required exp nbf iat iss aud sub, 60 s skew, exp not before iat, lifetime at most 1 h, iat at most 30 min old, exactly one identity claim and that claim email, type app, non-empty email without whitespace, optional policy_id allowlist. | yes | verified | read: praxia/crates/praxia-mcp-remote/src/auth/access.rs:139-189; read: praxia/crates/praxia-mcp-remote/src/auth/access.rs:337-416 |
+| A23 | The praxia-mcp-remote verifier rules are the ones to port: single Host and JWT headers, RS256 only, required exp nbf iat iss aud sub, 60 s skew, exp not before iat, time left at most 1 h, no iat-age limit (both verifiers, revised 2026-12-23), exactly one identity claim and that claim email, type app, non-empty email without whitespace, optional policy_id allowlist. | yes | verified | read: praxia/crates/praxia-mcp-remote/src/auth/access.rs:139-189; read: praxia/crates/praxia-mcp-remote/src/auth/access.rs:337-416 |
 | A24 | The Gemini web app connects through Access only with a client the owner registers, and Access must allow Gemini's exact user-bound redirect URI. | yes | verified | read: praxia/.praxia/docs/specs/261201_remote-praxia-mcp-server.md:1488 |
 | A25 | bathos skips its write-tool token check over stdio unless BTH_MCP_REQUIRE_TOKEN=1 is set. | no | verified | read: bathos/src/bathos/mcp_auth.py:34-44; read: bathos/src/bathos/mcp_auth.py:68-79 |
 | A26 | Calling myxcel's reconnect tool opens an interactive login attempt, so it must never be served remotely. | yes | verified | read: myxcel/src/myxcel/mcp_server.py:1113-1131; read: myxcel/src/myxcel/connect.py:411-421 |
@@ -327,7 +329,7 @@ Queries:
 2. Add one test per rule, mirroring `access.rs` error reasons:
    - `missing_or_duplicate_host`, `host_mismatch`, `missing_or_duplicate_jwt`, `empty_jwt`;
    - `unsupported_alg` (none and HS256), `missing_kid`, `unknown_kid`, `invalid_signature_or_claims` (each missing required claim, wrong `iss`, wrong `aud`);
-   - `expired`, `not_before_future`, `iat_future`, `lifetime_exceeded` (also `exp < iat`), `iat_too_old`;
+   - `expired`, `not_before_future`, `iat_future`, `lifetime_exceeded` (also `exp < iat`, and time left above 3660 s);
    - `both_identity_claims`, `missing_identity_claim`, `service_token_not_enabled`, `invalid_token_type`, `invalid_email` (empty, whitespace), `policy_id_mismatch`, `missing_sub`;
    - the 403 for a valid JWT whose email is not allowed, and the 503 for a cold cache with a failed fetch.
 3. Never log the token.

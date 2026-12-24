@@ -48,8 +48,11 @@ HOST_HEADER = b"host"
 IDENTITY_STATE_KEY = "cisternal_identity"
 
 CLOCK_SKEW_SECS = 60
-PERSON_MAX_LIFETIME_SECS = 3600
-PERSON_MAX_IAT_AGE_SECS = 1800
+# Limit on the time left on a person token (exp - now). Cloudflare Access Managed OAuth keeps iat at
+# the first sign-in and gives each refreshed token a fresh exp about 900 s ahead, so iat age and
+# exp - iat say nothing about the token's remaining life. Revised 2026-12-23: the old lifetime and
+# iat-age limits refused every refreshed token 30 minutes after sign-in.
+PERSON_MAX_REMAINING_SECS = 3600
 
 JWKS_MAX_CACHE_AGE_SECS = 3600.0
 JWKS_REFETCH_COOLDOWN_SECS = 60.0
@@ -225,10 +228,8 @@ def validate_claims(spec: AccessSpec, claims: Mapping[str, Any], now: int) -> Ve
         raise AccessRefused("not_before_future")
     if iat > now + CLOCK_SKEW_SECS:
         raise AccessRefused("iat_future")
-    if exp < iat or exp - iat > PERSON_MAX_LIFETIME_SECS:
+    if exp < iat or exp - now > PERSON_MAX_REMAINING_SECS + CLOCK_SKEW_SECS:
         raise AccessRefused("lifetime_exceeded")
-    if now - iat > PERSON_MAX_IAT_AGE_SECS:
-        raise AccessRefused("iat_too_old")
 
     email = claims.get("email")
     common_name = claims.get("common_name")
