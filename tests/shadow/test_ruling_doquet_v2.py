@@ -1,10 +1,9 @@
-"""Page mode renders a doquet/2 packet when every page item has a v2 card."""
+"""Page mode renders a doquet/2 packet. Every page item needs a card."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import re
 import socket
 from dataclasses import asdict, replace
@@ -18,7 +17,6 @@ import pytest
 import cisternal.shadow.ruling.adapters as adapters_mod
 from cisternal.cli import app
 from cisternal.shadow.ruling.adapters import OwnerRuling
-from cisternal.shadow.ruling.doquet_packet import to_ruling_v1
 from cisternal.shadow.ruling.doquet_v2 import (
     client_id_for,
     resolve_client_ids,
@@ -39,7 +37,6 @@ from cisternal.shadow.ruling.render import render
 CURRENT = "f" * 64
 PAGE_URL = "https://claude.ai/artifact/test-ruling-page"
 V2_FIXTURE = Path(__file__).parent / "fixtures" / "doquet_v2_record.json"
-LOGGER = "cisternal.shadow.ruling"
 _PACKET_TAG = re.compile(
     r'<script type="application/json" id="(?:mrx-ruling-packet|packet)">(.*?)</script>', re.S
 )
@@ -219,14 +216,13 @@ def test_v2_ruling_keeps_answer_fields(tmp_path: Path) -> None:
         },
     )
     packet = _packet(tmp_path, [binary, tags])
-    v1_items = to_ruling_v1(packet)["items"]
     v2_items = to_ruling_v2(packet)["items"]
     binary_keys = ("labels", "swipe", "irreversible", "note")
     tags_keys = (*binary_keys, "allow_rewrite", "default_verdicts", "default_rewrite")
     for key in binary_keys:
-        assert v2_items[0]["ruling"][key] == v1_items[0]["answer"][key]
+        assert v2_items[0]["ruling"][key] == binary.answer[key]
     for key in tags_keys:
-        assert v2_items[1]["ruling"][key] == v1_items[1]["answer"][key]
+        assert v2_items[1]["ruling"][key] == tags.answer[key]
 
 
 def test_tags_without_allow_rewrite_keeps_default(tmp_path: Path) -> None:
@@ -238,10 +234,21 @@ def test_tags_without_allow_rewrite_keeps_default(tmp_path: Path) -> None:
 _KIND_ANSWERS: dict[str, dict[str, Any]] = {
     "binary": {"kind": "binary", "positive": "present", "negative": "absent"},
     "tags": {"kind": "tags", "tags": ["hype", "jargon"]},
-    "classify": {"kind": "classify", "options": ["fixed", "accepted"]},
+    "classify": {
+        "kind": "classify",
+        "options": ["fixed", "accepted"],
+        "batch_kind": "classify",
+    },
     "choice": {"kind": "choice", "choices": ["keep", "drop"]},
-    "ack": {"kind": "ack", "actions": ["ack"]},
-    "approve": {"kind": "approve", "actions": ["approve", "dismiss"]},
+    "ack": {"kind": "ack", "actions": ["ack"], "feedback_kind": "general"},
+    "approve": {
+        "kind": "approve",
+        "actions": ["approve", "dismiss"],
+        "flow_lock": True,
+        "batch_kind": "promote_relayed",
+        "allow_dismiss": True,
+        "candidates": [{"figure_id": "fig-a", "title": "Candidate A"}],
+    },
     "preview": {"kind": "preview", "command": "echo x"},
     "conflict_choice": {
         "kind": "conflict_choice",
@@ -277,8 +284,8 @@ def _item_with_answer(
 )
 def test_every_answer_kind_ships_v2(tmp_path: Path, kind: str) -> None:
     show = None
-    if kind == "conflict_choice":
-        # Blind packets refuse the candidates key; conflict candidates ship in triage.
+    if kind in {"conflict_choice", "approve"}:
+        # Blind packets refuse the candidates key; those candidates ship in triage.
         show = {"text": f"text subj-{kind}", "triage_meta": {}}
     packet = _packet(
         tmp_path,
@@ -287,7 +294,17 @@ def test_every_answer_kind_ships_v2(tmp_path: Path, kind: str) -> None:
     assert v2_ready(packet) == (True, [])
     doc = to_ruling_v2(packet)
     assert doquet.v2.validate(doc) == []
-    assert doc["items"][0]["ruling"]["kind"] == _EXPECTED_RULING_KIND.get(kind, kind)
+    ruling = doc["items"][0]["ruling"]
+    assert ruling["kind"] == _EXPECTED_RULING_KIND.get(kind, kind)
+    if kind == "classify":
+        assert ruling["batch_kind"] == "classify"
+    if kind == "ack":
+        assert ruling["feedback_kind"] == "general"
+    if kind == "approve":
+        assert ruling["flow_lock"] is True
+        assert ruling["batch_kind"] == "promote_relayed"
+        assert ruling["allow_dismiss"] is True
+        assert ruling["candidates"] == [{"figure_id": "fig-a", "title": "Candidate A"}]
 
 
 def test_flags_fall_back_to_triage_meta(tmp_path: Path) -> None:
@@ -349,6 +366,17 @@ def test_preview_with_command_is_copyable(tmp_path: Path) -> None:
     ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
     assert "read_only" not in ruling
 
+    from_meta = _item_with_answer(
+        "subj-preview-meta",
+        {"kind": "preview"},
+        show={
+            "text": "t preview",
+            "triage_meta": {"cli_command": "echo from-meta"},
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [from_meta]))["items"][0]["ruling"]
+    assert ruling["command"] == "echo from-meta"
+
 
 def test_bad_conflict_candidates_are_dropped(tmp_path: Path) -> None:
     good = {"ruling_id": "keep-me", "verdicts": {"hype": "mild"}}
@@ -369,6 +397,22 @@ def test_bad_conflict_candidates_are_dropped(tmp_path: Path) -> None:
     )
     ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
     assert ruling["candidates"] == [good]
+
+    relayed = {"ruling_id": "from-meta", "verdicts": {"hype": "clear"}}
+    from_meta = _item_with_answer(
+        "subj-conflict-meta",
+        {
+            "kind": "conflict_choice",
+            "tags": ["hype"],
+            "severities": ["clear", "mild"],
+        },
+        show={
+            "text": "t conflict meta",
+            "triage_meta": {"relayed_candidates": [relayed]},
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [from_meta]))["items"][0]["ruling"]
+    assert ruling["candidates"] == [relayed]
 
 
 def test_unknown_kind_blocks(tmp_path: Path) -> None:
@@ -400,9 +444,7 @@ def test_malformed_answer_is_not_ready(tmp_path: Path, answer: dict[str, Any]) -
     assert v2_ready(_packet(tmp_path, [item])) == (False, ["adapter.alpha"])
 
 
-def test_mixed_cards_fall_back_to_v1(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_mixed_cards_are_refused_naming_adapter(tmp_path: Path) -> None:
     packet = _packet(
         tmp_path,
         [
@@ -410,56 +452,38 @@ def test_mixed_cards_fall_back_to_v1(
             _binary("subj-plain", adapter="adapter.without.card", card=None),
         ],
     )
-    with caplog.at_level(logging.WARNING, logger=LOGGER):
-        html = render(packet, "page")
-    doc = _embedded(html)
-    assert doc["schema_version"] == "ruling.v1"
-    messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
-    assert any("adapter.without.card" in message for message in messages)
-    assert not any("adapter.with.card" in message for message in messages)
-    assert any(
-        "has items without a v2 card or with an answer kind other than binary or tags"
-        in message
-        for message in messages
-    )
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    message = str(exc.value)
+    assert "adapter.without.card" in message
+    assert "adapter.with.card" not in message
 
 
-def test_unmapped_kind_falls_back_to_v1(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_classify_kind_renders_v2(tmp_path: Path) -> None:
     item = replace(
         _binary("subj-classify", adapter="adapter.classify"),
         answer={"kind": "classify", "options": ["fixed", "accepted"]},
     )
     packet = _packet(tmp_path, [item])
-    with caplog.at_level(logging.WARNING, logger=LOGGER):
-        html = render(packet, "page")
-    assert _embedded(html)["schema_version"] == "ruling.v1"
-    messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
-    assert any("adapter.classify" in message for message in messages)
-    assert any(
-        "has items without a v2 card or with an answer kind other than binary or tags"
-        in message
-        for message in messages
-    )
+    html = render(packet, "page")
+    assert _embedded(html)["schema"] == "doquet/2"
+    assert _embedded(html)["items"][0]["ruling"]["kind"] == "choice"
 
 
-def test_no_cards_no_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_no_cards_are_refused(tmp_path: Path) -> None:
     packet = _packet(
         tmp_path,
         [_binary("subj-a", card=None), _binary("subj-b", card=None)],
     )
-    with caplog.at_level(logging.WARNING, logger=LOGGER):
-        html = render(packet, "page")
-    assert _embedded(html)["schema_version"] == "ruling.v1"
-    assert [record for record in caplog.records if record.name == LOGGER] == []
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    assert "cisternal.records" in str(exc.value)
 
 
-def test_empty_packet_stays_v1(tmp_path: Path) -> None:
+def test_empty_packet_stays_v2(tmp_path: Path) -> None:
     packet = build_packet([], _origin(tmp_path / "logs"))
     doc = _embedded(render(packet, "page"))
-    assert doc["schema_version"] == "ruling.v1"
-    assert "schema" not in doc or doc.get("schema") != "doquet/2"
+    assert doc["schema"] == "doquet/2"
 
 
 def test_sheet_items_text_only(tmp_path: Path) -> None:
@@ -484,7 +508,7 @@ def test_sheet_items_text_only(tmp_path: Path) -> None:
     assert page["sheet_items"][0] == entry
 
 
-def test_card_absent_from_v1_and_sheet(tmp_path: Path) -> None:
+def test_card_absent_from_sheet(tmp_path: Path) -> None:
     packet = _packet(
         tmp_path,
         [
@@ -492,13 +516,13 @@ def test_card_absent_from_v1_and_sheet(tmp_path: Path) -> None:
             _binary("subj-plain", card=None),
         ],
     )
-    fallback = _embedded(render(packet, "page"))
     sheet = _embedded(render(packet, "sheet"))
-    for doc in (fallback, sheet):
-        dumped = json.dumps(doc)
-        assert '"card"' not in dumped
-        for item in [*doc.get("items", []), *doc.get("sheet_items", [])]:
-            assert "card" not in item
+    dumped = json.dumps(sheet)
+    assert '"card"' not in dumped
+    for item in [*sheet.get("items", []), *sheet.get("sheet_items", [])]:
+        assert "card" not in item
+    with pytest.raises(PacketError):
+        render(packet, "page")
 
 
 def test_sheet_item_card_not_shipped(tmp_path: Path) -> None:
@@ -518,14 +542,12 @@ def test_sheet_item_card_not_shipped(tmp_path: Path) -> None:
     assert "sheet-card-marker-9f3a" not in json.dumps(v2_doc)
     assert '"card"' not in json.dumps(v2_doc["sheet_items"])
 
-    fallback_packet = _packet(
+    uncarded_packet = _packet(
         tmp_path,
         [_binary("subj-plain", card=None), sheet],
     )
-    v1_doc = _embedded(render(fallback_packet, "page"))
-    assert v1_doc["schema_version"] == "ruling.v1"
-    assert "sheet-card-marker-9f3a" not in json.dumps(v1_doc)
-    assert '"card"' not in json.dumps(v1_doc)
+    with pytest.raises(PacketError):
+        render(uncarded_packet, "page")
 
     dumped = page_ready.to_json()
     assert "sheet-card-marker-9f3a" not in dumped
@@ -752,44 +774,26 @@ def test_short_subject_key_not_scanned(tmp_path: Path) -> None:
     assert _embedded(render(packet, "page"))["schema"] == "doquet/2"
 
 
-def test_binary_missing_positive_falls_back(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_binary_missing_positive_is_refused(tmp_path: Path) -> None:
     item = replace(
         _binary("subj-nopos", adapter="adapter.binary"),
         answer={"kind": "binary", "negative": "absent"},
     )
     packet = _packet(tmp_path, [item])
-    with caplog.at_level(logging.WARNING, logger=LOGGER):
-        html = render(packet, "page")
-    assert _embedded(html)["schema_version"] == "ruling.v1"
-    messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
-    assert any("adapter.binary" in message for message in messages)
-    assert any(
-        "has items without a v2 card or with an answer kind other than binary or tags"
-        in message
-        for message in messages
-    )
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    assert "adapter.binary" in str(exc.value)
 
 
-def test_tags_missing_tags_falls_back(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_tags_missing_tags_is_refused(tmp_path: Path) -> None:
     item = replace(
         _tags("subj-notags", adapter="adapter.tags"),
         answer={"kind": "tags"},
     )
     packet = _packet(tmp_path, [item])
-    with caplog.at_level(logging.WARNING, logger=LOGGER):
-        html = render(packet, "page")
-    assert _embedded(html)["schema_version"] == "ruling.v1"
-    messages = [record.getMessage() for record in caplog.records if record.name == LOGGER]
-    assert any("adapter.tags" in message for message in messages)
-    assert any(
-        "has items without a v2 card or with an answer kind other than binary or tags"
-        in message
-        for message in messages
-    )
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    assert "adapter.tags" in str(exc.value)
 
 
 def _write_channel_doc(out_dir: Path, record: dict[str, Any]) -> None:
@@ -1062,3 +1066,150 @@ def test_v2_tags_record_reaches_adapter(
     assert calls[0][0].item_id == item.item_id
     assert calls[0][0].answer == {"tags": {"hype": "mild"}}
     assert calls[0][0].rewrite == "please rewrite"
+
+
+def test_item_without_card_is_refused_naming_adapter(tmp_path: Path) -> None:
+    packet = _packet(
+        tmp_path,
+        [
+            _binary("subj-carded", adapter="adapter.with.card"),
+            _binary("subj-plain", adapter="adapter.without.card", card=None),
+        ],
+    )
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    message = str(exc.value)
+    assert "adapter.without.card" in message
+    assert "adapter.with.card" not in message
+    assert "feat|subj-plain" not in message
+    assert "feat|subj-carded" not in message
+
+
+def test_invalid_ruling_is_refused_naming_adapter(tmp_path: Path) -> None:
+    healthy = _binary("subj-healthy", adapter="adapter.healthy")
+    bad_choice = replace(
+        _binary("subj-dup-choice", adapter="adapter.bad.choice"),
+        answer={"kind": "choice", "choices": ["a", "a"]},
+    )
+    packet = _packet(tmp_path, [bad_choice, healthy])
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    message = str(exc.value)
+    assert "adapter.bad.choice" in message
+    assert "adapter.healthy" not in message
+
+    bad_tags = replace(
+        _tags("subj-bad-tags", adapter="adapter.bad.tags"),
+        answer={"kind": "tags", "tags": [1]},
+    )
+    packet = _packet(tmp_path, [bad_tags, healthy])
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    message = str(exc.value)
+    assert "adapter.bad.tags" in message
+    assert "adapter.healthy" not in message
+
+
+def test_page_with_only_sheet_items_renders_v2(tmp_path: Path) -> None:
+    sheet = _binary(
+        "subj-sheet-only",
+        show={"text": "sheet only text", "image_svg": "<svg><not-closed"},
+        card=None,
+    )
+    packet = build_packet([sheet], _origin(tmp_path / "logs"))
+    assert packet.items == []
+    assert [item.item_id for item in packet.sheet_items] == [sheet.item_id]
+    doc = _embedded(render(packet, "page"))
+    assert doc["schema"] == "doquet/2"
+    assert doc["items"] == []
+    assert doc["sheet_items"][0]["text"] == "sheet only text"
+
+
+def test_empty_packet_renders_v2(tmp_path: Path) -> None:
+    packet = build_packet([], _origin(tmp_path / "logs"))
+    doc = _embedded(render(packet, "page"))
+    assert doc["schema"] == "doquet/2"
+    assert doc["epistemic_mode"] == "blind"
+    assert doc["items"] == []
+
+
+def _kind_answer_for_mode(kind: str, mode: str) -> dict[str, Any]:
+    answer = dict(_KIND_ANSWERS[kind])
+    if mode == "blind" and kind in {"approve", "conflict_choice"}:
+        answer.pop("candidates", None)
+    return answer
+
+
+@pytest.mark.parametrize("mode", ["blind", "triage"])
+@pytest.mark.parametrize(
+    "kind",
+    ["binary", "tags", "classify", "ack", "approve", "preview", "conflict_choice", "choice"],
+)
+def test_leaked_id_is_refused_for_every_kind(
+    tmp_path: Path, kind: str, mode: str
+) -> None:
+    show_a = {"text": f"text subj-a-{kind}"}
+    show_b = {"text": f"text subj-b-{kind}"}
+    if mode == "triage":
+        show_a = {**show_a, "triage_meta": {}}
+        show_b = {**show_b, "triage_meta": {}}
+    item_a = _item_with_answer(
+        f"subj-a-{kind}",
+        _kind_answer_for_mode(kind, mode),
+        adapter="adapter.alpha",
+        show=show_a,
+    )
+    item_b = _item_with_answer(
+        f"subj-b-{kind}",
+        _kind_answer_for_mode(kind, mode),
+        adapter="adapter.bravo",
+        show=show_b,
+    )
+    leak_card = {
+        "card": list(CARD["card"]),
+        "data": {"item": {"body": f"see also {item_b.item_id}"}},
+    }
+    packet = _packet(tmp_path, [replace(item_a, card=leak_card), item_b])
+    with pytest.raises(PacketError) as exc:
+        render(packet, "page")
+    message = str(exc.value)
+    assert "adapter.alpha" in message
+    assert item_a.item_id not in message
+    assert item_b.item_id not in message
+
+
+def test_no_page_embeds_ruling_v1(tmp_path: Path) -> None:
+    packets = [
+        _packet(tmp_path),
+        build_packet([], _origin(tmp_path / "logs")),
+        build_packet(
+            [
+                _binary(
+                    "subj-sheet-only",
+                    show={"text": "sheet only text", "image_svg": "<svg><not-closed"},
+                )
+            ],
+            _origin(tmp_path / "logs"),
+        ),
+        _packet(
+            tmp_path,
+            [
+                _binary("subj-t1", show=_triage_show("subj-t1")),
+                _tags("subj-t2", show=_triage_show("subj-t2")),
+            ],
+        ),
+    ]
+    for kind, answer in _KIND_ANSWERS.items():
+        show = None
+        if kind in {"conflict_choice", "approve"}:
+            show = {"text": f"text subj-{kind}", "triage_meta": {}}
+        packets.append(
+            _packet(
+                tmp_path,
+                [_item_with_answer(f"subj-{kind}", answer, show=show)],
+            )
+        )
+    for packet in packets:
+        html = render(packet, "page")
+        assert "ruling.v1" not in html
+        assert _embedded(html)["schema"] == "doquet/2"

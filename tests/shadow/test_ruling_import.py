@@ -21,9 +21,12 @@ import cisternal.shadow.ruling.importer as importer_mod
 import cisternal.shadow.ruling.records_adapter as records_mod
 from cisternal.cli import app
 from cisternal.shadow.resolution import ResolutionError
+from cisternal.shadow.ruling.adapters import OwnerRuling
+from cisternal.shadow.ruling.doquet_v2 import client_id_for
 from cisternal.shadow.ruling.importer import import_labels, read_rulings
-from cisternal.shadow.ruling.packet import Origin, RulingItem, RulingPacket
+from cisternal.shadow.ruling.packet import Origin, RulingItem, RulingPacket, build_packet
 from cisternal.shadow.ruling.records_adapter import RecordsAdapter
+from cisternal.shadow.ruling.render import render
 
 PACKET_ID = "pkt_0123456789abcdef"
 ZERO = "0" * 64
@@ -904,3 +907,200 @@ def test_labels_out_excludes_owner_skip(tmp_path: Path) -> None:
     assert report.refused == {}
     written = [json.loads(line)["fields"] for line in labels_out.read_text(encoding="utf-8").splitlines()]
     assert [fields["subject_key"] for fields in written] == ["k1"]
+
+
+_IMPORT_CARD = {
+    "card": [
+        {"id": "root", "component": "Card", "children": ["t"]},
+        {"id": "t", "component": "Text", "text": {"@path": "/item/body"}},
+    ],
+    "data": {"item": {"body": "synthetic"}},
+}
+_KIND_SAVED_ANSWERS: dict[str, dict[str, Any]] = {
+    "binary": {"kind": "binary", "value": "present"},
+    "tags": {"tags": {"hype": "mild"}},
+    "classify": {"classification": "fixed"},
+    "choice": {"value": "keep"},
+    "ack": {"action": "ack"},
+    "approve": {"action": "approve"},
+    "preview": {"acknowledged": True},
+    "conflict_choice": {"ruling_id": "cand-1", "verdicts": {"hype": "mild"}},
+}
+_KIND_SPECS: dict[str, dict[str, Any]] = {
+    "binary": {"kind": "binary", "positive": "present", "negative": "absent"},
+    "tags": {"kind": "tags", "tags": ["hype", "jargon"]},
+    "classify": {"kind": "classify", "options": ["fixed", "accepted"]},
+    "choice": {"kind": "choice", "choices": ["keep", "drop"]},
+    "ack": {"kind": "ack", "actions": ["ack"]},
+    "approve": {"kind": "approve", "actions": ["approve", "dismiss"]},
+    "preview": {"kind": "preview", "command": "echo x"},
+    "conflict_choice": {
+        "kind": "conflict_choice",
+        "tags": ["hype"],
+        "severities": ["clear", "mild"],
+        "candidates": [{"ruling_id": "cand-1", "verdicts": {"hype": "mild"}}],
+    },
+}
+
+
+def _carded_item(
+    key: str,
+    answer: dict[str, Any],
+    *,
+    adapter: str = "example.page",
+    show: dict[str, Any] | None = None,
+) -> RulingItem:
+    return RulingItem(
+        item_id=f"feat|{key}",
+        feature="feat",
+        subject_key=key,
+        is_probe=False,
+        inputs_sha256=CURRENT,
+        answer=answer,
+        show=show if show is not None else {"text": f"text {key}"},
+        adapter=adapter,
+        card=_IMPORT_CARD,
+    )
+
+
+def _write_kind_doc(
+    source: Path, doc_id: str, *, item_id: str, packet_id: str, answer: dict[str, Any]
+) -> None:
+    target = source / "cisternal_rulings"
+    target.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "item_id": item_id,
+        "client_id": item_id,
+        "answer": answer,
+        "rewrite": None,
+        "viewer_id": "viewer-1",
+        "ruled_at": "2026-12-15T10:00:00.000Z",
+        "packet_id": packet_id,
+        "rev": 1,
+    }
+    (target / f"{doc_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _register_recording_adapter(
+    monkeypatch: pytest.MonkeyPatch, calls: list[list[OwnerRuling]]
+) -> None:
+    class _PageAdapter:
+        name = "example.page"
+        store_kind = "cisternal_records"
+
+        def open_items(self, store: Path, limit: int) -> list[RulingItem]:
+            return []
+
+        def import_rulings(
+            self,
+            rulings: list[OwnerRuling],
+            packet: RulingPacket,
+            *,
+            page_url: str | None = None,
+        ) -> adapters_mod.ImportReport:
+            calls.append(list(rulings))
+            return adapters_mod.ImportReport(imported=[ruling.item_id for ruling in rulings])
+
+    class _EP:
+        name = "example.page"
+
+        def load(self) -> type[_PageAdapter]:
+            return _PageAdapter
+
+    monkeypatch.setattr(
+        adapters_mod,
+        "entry_points",
+        lambda group: [_EP()] if group == adapters_mod.ADAPTER_GROUP else [],
+    )
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["binary", "tags", "classify", "ack", "approve", "preview", "conflict_choice", "choice"],
+)
+def test_import_each_kind_from_v2_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    records = tmp_path / "logs"
+    records.mkdir()
+    show = None
+    if kind == "conflict_choice":
+        show = {"text": f"text {kind}", "triage_meta": {}}
+    item = _carded_item(f"subj-{kind}", _KIND_SPECS[kind], show=show)
+    packet = build_packet([item], Origin(
+        host=socket.gethostname(),
+        store_kind="cisternal_records",
+        store_path=str(records.resolve()),
+        session_id="sess-1",
+        task_id="000000_example",
+    ))
+    html = render(packet, "page")
+    assert '"schema": "doquet/2"' in html or '"schema":"doquet/2"' in html
+    derived = client_id_for(packet.packet_id, item.item_id)
+    saved = dict(_KIND_SAVED_ANSWERS[kind])
+    source = tmp_path / "page"
+    _write_kind_doc(
+        source, "doc1", item_id=derived, packet_id=packet.packet_id, answer=saved
+    )
+    calls: list[list[OwnerRuling]] = []
+    _register_recording_adapter(monkeypatch, calls)
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert report.imported == [item.item_id]
+    assert len(calls) == 1
+    assert calls[0][0].item_id == item.item_id
+    assert calls[0][0].answer == saved
+
+
+def test_import_answers_from_an_older_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = tmp_path / "logs"
+    records.mkdir()
+    raw_item = _carded_item("subj-raw", _KIND_SPECS["binary"])
+    derived_item = _carded_item("subj-derived", _KIND_SPECS["binary"])
+    packet = build_packet(
+        [raw_item, derived_item],
+        Origin(
+            host=socket.gethostname(),
+            store_kind="cisternal_records",
+            store_path=str(records.resolve()),
+            session_id="sess-1",
+            task_id="000000_example",
+        ),
+    )
+    source = tmp_path / "page"
+    raw_answer = {"kind": "binary", "value": "present"}
+    derived_answer = {"kind": "binary", "value": "absent"}
+    _write_kind_doc(
+        source,
+        "doc-raw",
+        item_id=raw_item.item_id,
+        packet_id=packet.packet_id,
+        answer=raw_answer,
+    )
+    _write_kind_doc(
+        source,
+        "doc-derived",
+        item_id=client_id_for(packet.packet_id, derived_item.item_id),
+        packet_id=packet.packet_id,
+        answer=derived_answer,
+    )
+    calls: list[list[OwnerRuling]] = []
+    _register_recording_adapter(monkeypatch, calls)
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert report.refused == {}
+    assert sorted(report.imported) == sorted([raw_item.item_id, derived_item.item_id])
+    by_id = {ruling.item_id: ruling.answer for ruling in calls[0]}
+    assert by_id[raw_item.item_id] == raw_answer
+    assert by_id[derived_item.item_id] == derived_answer

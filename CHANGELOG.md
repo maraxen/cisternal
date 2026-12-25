@@ -7,9 +7,12 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+## 0.2.0 (unreleased)
+
 ### Changed
 
 - **Gateway: the person-token time rule now limits only the time left on the token.** A Cloudflare Access Managed OAuth token keeps `iat` at the first sign-in and gets a new `exp` about 900 s ahead on each refresh, so the old `exp - iat` and `iat` age limits refused every refreshed token 30 minutes after sign-in. The gateway now refuses a person token only when `exp - now` exceeds 3600 s plus the 60 s clock skew (`PERSON_MAX_REMAINING_SECS`). The sign-in age limit is removed with no replacement. `iat` is still required and may not be in the future, and expiry, `nbf`, signature, audience, issuer, type, host and email checks are unchanged. The refusal reason stays `lifetime_exceeded`.
+- **Ruling pages are always doquet/2.** Every answer kind is supported. An item without a card, or with an invalid ruling, is refused and names the adapter. `to_ruling_v1` is removed. The offline sheet is unchanged.
 
 ## 0.1.20 (2026-12-21)
 

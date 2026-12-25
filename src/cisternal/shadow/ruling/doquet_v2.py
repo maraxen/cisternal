@@ -16,7 +16,6 @@ import doquet
 import doquet.v2
 
 from cisternal.shadow.ruling.adapters import OwnerRuling
-from cisternal.shadow.ruling.doquet_packet import _epistemic_mode
 from cisternal.shadow.ruling.packet import PacketError, RulingItem, RulingPacket
 
 SCHEMA_V2 = "doquet/2"
@@ -165,16 +164,45 @@ def _answer_v2_ready(item: RulingItem) -> bool:
     return True
 
 
+def _is_triage(it: dict[str, Any]) -> bool:
+    """True when `show` is a dict whose `triage_meta` is a dict (any dict, including {})."""
+    show = it.get("show")
+    if not isinstance(show, dict):
+        return False
+    meta = show.get("triage_meta")
+    if meta is None:
+        return False
+    if isinstance(meta, dict):
+        return True
+    raise PacketError(
+        f"invalid_triage_meta: item {it.get('item_id')!r} show.triage_meta must be an "
+        f"object or absent, got {type(meta).__name__}"
+    )
+
+
+def _epistemic_mode(items: list[dict[str, Any]]) -> str:
+    """"triage" when every item carries a dict `show.triage_meta`, "blind" when none does."""
+    flags = [_is_triage(it) for it in items]
+    if not flags or not any(flags):
+        return "blind"
+    if all(flags):
+        return "triage"
+    raise PacketError(
+        "mixed_epistemic_mode: some items carry show.triage_meta and some do not; "
+        "build separate packets"
+    )
+
+
 def v2_ready(packet: RulingPacket) -> tuple[bool, list[str]]:
     """Whether every page item can ship as doquet/2.
 
-    Returns `(True, [])` when `packet.items` is non-empty and every page item
+    Returns `(True, [])` when there are no page items, or when every page item
     has a card and a well-formed answer of a known kind. Otherwise returns
     `(False, adapters)` with the sorted distinct adapter names of the items
     that blocked it. Sheet items never block.
     """
     if not packet.items:
-        return False, []
+        return True, []
     blocking = sorted(
         {
             item.adapter
@@ -445,9 +473,13 @@ def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
             epistemic mode is mixed, or `doquet.v2.validate` reports a
             problem.
     """
-    ready, _blocking = v2_ready(packet)
+    ready, blocking = v2_ready(packet)
     if not ready:
-        raise PacketError("packet is not ready for doquet/2")
+        names = ", ".join(blocking)
+        noun = "adapter" if len(blocking) == 1 else "adapters"
+        raise PacketError(
+            f"{noun} {names} cannot ship doquet/2: every page item needs a card and a known answer kind"
+        )
 
     needles = _packet_needles(packet)
     payload: dict[str, Any] = json.loads(packet.to_json())
