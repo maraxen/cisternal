@@ -19,7 +19,12 @@ import cisternal.shadow.ruling.adapters as adapters_mod
 from cisternal.cli import app
 from cisternal.shadow.ruling.adapters import OwnerRuling
 from cisternal.shadow.ruling.doquet_packet import to_ruling_v1
-from cisternal.shadow.ruling.doquet_v2 import client_id_for, resolve_client_ids, to_ruling_v2
+from cisternal.shadow.ruling.doquet_v2 import (
+    client_id_for,
+    resolve_client_ids,
+    to_ruling_v2,
+    v2_ready,
+)
 from cisternal.shadow.ruling.importer import import_labels
 from cisternal.shadow.ruling.packet import (
     Origin,
@@ -228,6 +233,160 @@ def test_tags_without_allow_rewrite_keeps_default(tmp_path: Path) -> None:
     packet = _packet(tmp_path, [_tags("subj-tags")])
     ruling = to_ruling_v2(packet)["items"][0]["ruling"]
     assert "allow_rewrite" not in ruling
+
+
+_KIND_ANSWERS: dict[str, dict[str, Any]] = {
+    "binary": {"kind": "binary", "positive": "present", "negative": "absent"},
+    "tags": {"kind": "tags", "tags": ["hype", "jargon"]},
+    "classify": {"kind": "classify", "options": ["fixed", "accepted"]},
+    "choice": {"kind": "choice", "choices": ["keep", "drop"]},
+    "ack": {"kind": "ack", "actions": ["ack"]},
+    "approve": {"kind": "approve", "actions": ["approve", "dismiss"]},
+    "preview": {"kind": "preview", "command": "echo x"},
+    "conflict_choice": {
+        "kind": "conflict_choice",
+        "tags": ["hype"],
+        "severities": ["clear", "mild"],
+        "candidates": [{"ruling_id": "cand-1", "verdicts": {"hype": "mild"}}],
+    },
+}
+_EXPECTED_RULING_KIND = {
+    "binary": "choice",
+    "classify": "choice",
+    "choice": "choice",
+    "conflict_choice": "conflict",
+}
+
+
+def _item_with_answer(
+    key: str,
+    answer: dict[str, Any],
+    *,
+    adapter: str = "cisternal.records",
+    show: dict[str, Any] | None = None,
+) -> RulingItem:
+    return replace(
+        _binary(key, adapter=adapter, show=show),
+        answer=answer,
+    )
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["binary", "tags", "classify", "ack", "approve", "preview", "conflict_choice", "choice"],
+)
+def test_every_answer_kind_ships_v2(tmp_path: Path, kind: str) -> None:
+    show = None
+    if kind == "conflict_choice":
+        # Blind packets refuse the candidates key; conflict candidates ship in triage.
+        show = {"text": f"text subj-{kind}", "triage_meta": {}}
+    packet = _packet(
+        tmp_path,
+        [_item_with_answer(f"subj-{kind}", _KIND_ANSWERS[kind], show=show)],
+    )
+    assert v2_ready(packet) == (True, [])
+    doc = to_ruling_v2(packet)
+    assert doquet.v2.validate(doc) == []
+    assert doc["items"][0]["ruling"]["kind"] == _EXPECTED_RULING_KIND.get(kind, kind)
+
+
+def test_flags_fall_back_to_triage_meta(tmp_path: Path) -> None:
+    ack = _item_with_answer(
+        "subj-ack-flags",
+        {"kind": "ack", "actions": ["ack"]},
+        show={
+            "text": "t ack",
+            "triage_meta": {"needs_quote": True, "batch_kind": "ack"},
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [ack]))["items"][0]["ruling"]
+    assert ruling["needs_quote"] is True
+    assert ruling["batch_kind"] == "ack"
+
+    ack_answer_wins = replace(
+        ack,
+        answer={
+            "kind": "ack",
+            "actions": ["ack"],
+            "needs_quote": False,
+            "batch_kind": "classify",
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [ack_answer_wins]))["items"][0]["ruling"]
+    assert ruling["needs_quote"] is False
+    assert ruling["batch_kind"] == "classify"
+
+    tags = replace(
+        _tags("subj-tags-promote"),
+        show={
+            "text": "t tags",
+            "triage_meta": {"batch_kind": "promote_relayed"},
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [tags]))["items"][0]["ruling"]
+    assert ruling["batch_kind"] == "promote_relayed"
+
+
+def test_binary_keeps_required_notes(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-bin-notes",
+        {
+            "kind": "binary",
+            "positive": "present",
+            "negative": "absent",
+            "note_required_for": ["present"],
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
+    assert ruling["note_required_for"] == ["present"]
+
+
+def test_preview_with_command_is_copyable(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-preview",
+        {"kind": "preview", "command": "x", "read_only": True},
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
+    assert "read_only" not in ruling
+
+
+def test_bad_conflict_candidates_are_dropped(tmp_path: Path) -> None:
+    good = {"ruling_id": "keep-me", "verdicts": {"hype": "mild"}}
+    item = _item_with_answer(
+        "subj-conflict",
+        {
+            "kind": "conflict_choice",
+            "tags": ["hype"],
+            "severities": ["clear", "mild"],
+            "candidates": [
+                good,
+                {"ruling_id": "keep-me", "verdicts": {"hype": "clear"}},
+                {"verdicts": {"hype": "mild"}},
+                {"ruling_id": "bad-sev", "verdicts": {"hype": 1}},
+            ],
+        },
+        show={"text": "t conflict", "triage_meta": {}},
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
+    assert ruling["candidates"] == [good]
+
+
+def test_unknown_kind_blocks(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-mystery",
+        {"kind": "mystery"},
+        adapter="adapter.alpha",
+    )
+    assert v2_ready(_packet(tmp_path, [item])) == (False, ["adapter.alpha"])
+
+
+def test_malformed_choice_is_not_ready(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-bad-choice",
+        {"kind": "choice"},
+        adapter="adapter.alpha",
+    )
+    assert v2_ready(_packet(tmp_path, [item])) == (False, ["adapter.alpha"])
 
 
 def test_mixed_cards_fall_back_to_v1(

@@ -258,7 +258,7 @@ dev = [
 requires-dist = [
     { name = "cisternal-core", editable = "packages/cisternal-core" },
     { name = "cyclopts", specifier = ">=4.18.0,<6" },
-    { name = "doquet", specifier = ">=0.3,<0.4" },
+    { name = "doquet", specifier = ">=0.3.1,<0.5" },
     { name = "fastmcp", specifier = ">=4" },
     { name = "fastmcp", marker = "extra == 'gateway'", specifier = ">=4.0.10,<4.1" },
     { name = "joserfc", specifier = ">=1.7.1" },
@@ -487,11 +487,11 @@ wheels = [
 
 [[package]]
 name = "doquet"
-version = "0.3.0"
+version = "0.3.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c0/ec/427c09011a021a498211c93efc77a870fc35eb98a63630228f4328758983/doquet-0.3.0.tar.gz", hash = "sha256:971fcf7b30c7d681d099e330b465126cb8f6bf6ae9c88cebe2be90c38086b98b", size = 1105802, upload-time = "2026-12-21T23:11:51.065Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/79/0c/40d86b256772e9a8c6613c8b5d2e1ec3859140d8e72b0fe620b5a2570b19/doquet-0.3.1.tar.gz", hash = "sha256:4c5038df66c59ec0885604699bf775abe66bab82e35e082937bec15cb32e1ceb", size = 1114255, upload-time = "2026-12-23T00:10:05.146Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/84/78/1d00e251407cc2f8334bc563087906f0bd0bdc8631830a57d6a8e6a92d0b/doquet-0.3.0-py3-none-any.whl", hash = "sha256:be6485789eb1ef5953340082f3d395d347f2897b903612e05a808e8ecaf99b18", size = 1099869, upload-time = "2026-12-21T23:11:49.699Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/a5/84e11fbb4dc5868f56e165cc6a0229ff0dd03c2fb85de34d36f3d6eac5f8/doquet-0.3.1-py3-none-any.whl", hash = "sha256:2d7ab4c0cd2bf3eaed8c3dfb3eacda53469efc7f15ef966e95cd79868419dcb2", size = 1107549, upload-time = "2026-12-23T00:10:03.296Z" },
 ]
 
 [[package]]

@@ -20,9 +20,21 @@ from cisternal.shadow.ruling.doquet_packet import _epistemic_mode
 from cisternal.shadow.ruling.packet import PacketError, RulingItem, RulingPacket
 
 SCHEMA_V2 = "doquet/2"
-_V2_KINDS = frozenset({"binary", "tags"})
+_V2_KINDS = frozenset(
+    {
+        "binary",
+        "tags",
+        "classify",
+        "ack",
+        "approve",
+        "preview",
+        "conflict_choice",
+        "choice",
+    }
+)
 _DEFAULT_SEVERITIES = ["clear", "mild"]
 _MIN_SUBJECT_KEY_SCAN = 8
+_DISPLAY_FIELDS = ("labels", "swipe", "irreversible", "note")
 
 
 def client_id_for(packet_id: str, item_id: str) -> str:
@@ -62,23 +74,94 @@ def _answer_kind(item: RulingItem) -> str | None:
     return kind if isinstance(kind, str) else None
 
 
+def _triage_meta(item: RulingItem) -> dict[str, Any] | None:
+    show = item.show
+    if not isinstance(show, dict):
+        return None
+    meta = show.get("triage_meta")
+    return meta if isinstance(meta, dict) else None
+
+
+def _flag(item: RulingItem, key: str) -> Any:
+    """Return `key` from the answer when it is non-None, else from triage_meta."""
+    answer = item.answer
+    if isinstance(answer, dict) and key in answer and answer[key] is not None:
+        return answer[key]
+    meta = _triage_meta(item)
+    if meta is not None and key in meta and meta[key] is not None:
+        return meta[key]
+    return None
+
+
+def _optional_list(value: Any) -> list[Any] | None:
+    return list(value) if isinstance(value, list) else None
+
+
+def _nonempty_str(value: Any) -> str | None:
+    return value if isinstance(value, str) and value != "" else None
+
+
+def _conflict_candidates(source: Any) -> list[dict[str, Any]]:
+    """Keep the first well-formed candidate for each non-empty ruling_id."""
+    if not isinstance(source, list):
+        return []
+    kept: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in source:
+        if not isinstance(entry, dict):
+            continue
+        ruling_id = entry.get("ruling_id")
+        if not isinstance(ruling_id, str) or ruling_id == "":
+            continue
+        if ruling_id in seen:
+            continue
+        verdicts = entry.get("verdicts")
+        if not isinstance(verdicts, dict):
+            continue
+        if any(
+            not isinstance(tag, str) or not isinstance(severity, str)
+            for tag, severity in verdicts.items()
+        ):
+            continue
+        seen.add(ruling_id)
+        kept.append(entry)
+    return kept
+
+
 def _answer_v2_ready(item: RulingItem) -> bool:
-    """True when the answer kind is mappable and its required fields are present."""
-    kind = _answer_kind(item)
-    if kind not in _V2_KINDS or not isinstance(item.answer, dict):
+    """True when the answer kind is mappable and its required fields are present.
+
+    A malformed answer returns False and does not raise.
+    """
+    try:
+        kind = _answer_kind(item)
+        if kind not in _V2_KINDS or not isinstance(item.answer, dict):
+            return False
+        answer = item.answer
+        if kind == "binary":
+            return isinstance(answer.get("positive"), str) and isinstance(
+                answer.get("negative"), str
+            )
+        if kind == "tags":
+            return isinstance(answer.get("tags"), list)
+        if kind == "classify":
+            options = answer.get("options")
+            return options is None or isinstance(options, list)
+        if kind == "choice":
+            return isinstance(answer.get("choices"), list)
+        if kind in {"ack", "approve"}:
+            actions = answer.get("actions")
+            return actions is None or isinstance(actions, list)
+        return kind in {"preview", "conflict_choice"}
+    except Exception:
         return False
-    if kind == "binary":
-        return isinstance(item.answer.get("positive"), str) and isinstance(
-            item.answer.get("negative"), str
-        )
-    return isinstance(item.answer.get("tags"), list)
 
 
 def v2_ready(packet: RulingPacket) -> tuple[bool, list[str]]:
     """Whether every page item can ship as doquet/2.
 
     Returns `(True, [])` when `packet.items` is non-empty and every page item
-    has a card and a well-formed `binary` or `tags` answer. Otherwise returns
+    has a card and a well-formed answer of a known kind. Otherwise returns
     `(False, adapters)` with the sorted distinct adapter names of the items
     that blocked it. Sheet items never block.
     """
@@ -100,22 +183,101 @@ def _present_fields(answer: dict[str, Any], keys: tuple[str, ...]) -> dict[str, 
     return {key: answer[key] for key in keys if key in answer}
 
 
+def _with_batch_kind(item: RulingItem, ruling: dict[str, Any]) -> dict[str, Any]:
+    batch_kind = _flag(item, "batch_kind")
+    if batch_kind is not None:
+        ruling["batch_kind"] = batch_kind
+    return ruling
+
+
+def _preview_command(item: RulingItem) -> str | None:
+    answer = item.answer
+    if isinstance(answer, dict):
+        command = _nonempty_str(answer.get("command"))
+        if command is not None:
+            return command
+    return _nonempty_str(_flag(item, "cli_command"))
+
+
 def _ruling_for(item: RulingItem) -> dict[str, Any]:
     answer = item.answer
     kind = answer["kind"]
-    display = ("labels", "swipe", "irreversible", "note")
+    display = _DISPLAY_FIELDS
     if kind == "binary":
         return doquet.v2.rulings.binary(
             answer["positive"],
             answer["negative"],
-            **_present_fields(answer, display),
+            **_present_fields(answer, (*display, "note_required_for")),
         )
     if kind == "tags":
         extra = _present_fields(answer, (*display, "default_verdicts", "default_rewrite"))
         extra["allow_rewrite"] = answer.get("allow_rewrite")
-        return doquet.v2.rulings.tags(
-            answer["tags"],
-            answer.get("severities") or list(_DEFAULT_SEVERITIES),
+        return _with_batch_kind(
+            item,
+            doquet.v2.rulings.tags(
+                answer["tags"],
+                answer.get("severities") or list(_DEFAULT_SEVERITIES),
+                **extra,
+            ),
+        )
+    if kind == "classify":
+        options = answer.get("options")
+        return _with_batch_kind(
+            item,
+            doquet.v2.rulings.classify(
+                list(options) if isinstance(options, list) else None,
+                **_present_fields(answer, (*display, "note_required_for")),
+            ),
+        )
+    if kind == "choice":
+        return doquet.v2.rulings.choice(
+            answer["choices"],
+            **_present_fields(answer, (*display, "note_required_for")),
+        )
+    if kind == "ack":
+        return doquet.v2.rulings.ack(
+            _optional_list(answer.get("actions")),
+            **_present_fields(answer, (*display, "note_required_for")),
+            feedback_kind=_flag(item, "feedback_kind"),
+            batch_kind=_flag(item, "batch_kind"),
+            needs_quote=_flag(item, "needs_quote"),
+            flow_lock=_flag(item, "flow_lock"),
+            require_note=answer.get("require_note") is True,
+        )
+    if kind == "approve":
+        ruling = doquet.v2.rulings.approve(
+            _optional_list(answer.get("actions")),
+            **_present_fields(answer, (*display, "note_required_for")),
+            candidates=_optional_list(answer.get("candidates")),
+            allow_dismiss=answer.get("allow_dismiss"),
+        )
+        flow_lock = _flag(item, "flow_lock")
+        if flow_lock is not None:
+            ruling["flow_lock"] = flow_lock
+        return _with_batch_kind(item, ruling)
+    if kind == "preview":
+        command = _preview_command(item)
+        read_only = _flag(item, "read_only") is True
+        has_command = isinstance(command, str) and command.strip() != ""
+        extra = _present_fields(answer, ("note",))
+        return doquet.v2.rulings.preview(
+            command=command,
+            read_only=read_only and not has_command,
+            **extra,
+        )
+    if kind == "conflict_choice":
+        source = answer.get("candidates")
+        if not isinstance(source, list):
+            source = _flag(item, "relayed_candidates")
+        filtered = _conflict_candidates(source)
+        extra = _present_fields(
+            answer, (*display, "default_verdicts", "default_rewrite")
+        )
+        return doquet.v2.rulings.conflict(
+            tags=_optional_list(answer.get("tags")),
+            severities=_optional_list(answer.get("severities")),
+            allow_rewrite=answer.get("allow_rewrite"),
+            candidates=filtered or None,
             **extra,
         )
     raise PacketError(f"unmapped answer kind {kind!r} for doquet/2")
