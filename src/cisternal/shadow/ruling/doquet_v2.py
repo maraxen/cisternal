@@ -131,30 +131,38 @@ def _conflict_candidates(source: Any) -> list[dict[str, Any]]:
 def _answer_v2_ready(item: RulingItem) -> bool:
     """True when the answer kind is mappable and its required fields are present.
 
-    A malformed answer returns False and does not raise.
+    A malformed answer returns False and does not raise: the per-kind shape
+    checks reject it, and so does a mapping that raises while building the
+    ruling.
     """
-    try:
-        kind = _answer_kind(item)
-        if kind not in _V2_KINDS or not isinstance(item.answer, dict):
-            return False
-        answer = item.answer
-        if kind == "binary":
-            return isinstance(answer.get("positive"), str) and isinstance(
-                answer.get("negative"), str
-            )
-        if kind == "tags":
-            return isinstance(answer.get("tags"), list)
-        if kind == "classify":
-            options = answer.get("options")
-            return options is None or isinstance(options, list)
-        if kind == "choice":
-            return isinstance(answer.get("choices"), list)
-        if kind in {"ack", "approve"}:
-            actions = answer.get("actions")
-            return actions is None or isinstance(actions, list)
-        return kind in {"preview", "conflict_choice"}
-    except Exception:
+    kind = _answer_kind(item)
+    if kind not in _V2_KINDS or not isinstance(item.answer, dict):
         return False
+    answer = item.answer
+    if kind == "binary":
+        shaped = isinstance(answer.get("positive"), str) and isinstance(
+            answer.get("negative"), str
+        )
+    elif kind == "tags":
+        shaped = isinstance(answer.get("tags"), list)
+    elif kind == "classify":
+        options = answer.get("options")
+        shaped = options is None or isinstance(options, list)
+    elif kind == "choice":
+        choices = answer.get("choices")
+        shaped = isinstance(choices, list) and len(choices) > 0
+    elif kind in {"ack", "approve"}:
+        actions = answer.get("actions")
+        shaped = actions is None or isinstance(actions, list)
+    else:
+        shaped = kind in {"preview", "conflict_choice"}
+    if not shaped:
+        return False
+    try:
+        _ruling_for(item)
+    except (PacketError, AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def v2_ready(packet: RulingPacket) -> tuple[bool, list[str]]:

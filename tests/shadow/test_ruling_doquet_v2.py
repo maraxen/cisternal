@@ -380,10 +380,21 @@ def test_unknown_kind_blocks(tmp_path: Path) -> None:
     assert v2_ready(_packet(tmp_path, [item])) == (False, ["adapter.alpha"])
 
 
-def test_malformed_choice_is_not_ready(tmp_path: Path) -> None:
-    item = _item_with_answer(
-        "subj-bad-choice",
+@pytest.mark.parametrize(
+    "answer",
+    [
         {"kind": "choice"},
+        {"kind": "choice", "choices": []},
+        {"kind": "choice", "choices": [1]},
+        {"kind": "choice", "choices": [{}]},
+        {"kind": "classify", "options": [1]},
+        {"kind": "ack", "require_note": True, "note": "optional"},
+    ],
+)
+def test_malformed_answer_is_not_ready(tmp_path: Path, answer: dict[str, Any]) -> None:
+    item = _item_with_answer(
+        "subj-bad-answer",
+        answer,
         adapter="adapter.alpha",
     )
     assert v2_ready(_packet(tmp_path, [item])) == (False, ["adapter.alpha"])
