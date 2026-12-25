@@ -917,15 +917,15 @@ _IMPORT_CARD = {
     "data": {"item": {"body": "synthetic"}},
 }
 _KIND_SAVED_ANSWERS: dict[str, dict[str, Any]] = {
-    "binary": {"kind": "binary", "value": "present"},
+    "binary": {"value": "present"},
     "tags": {"tags": {"hype": "mild"}},
     "classify": {"classification": "fixed"},
     "choice": {"value": "keep"},
     "ack": {"action": "ack"},
     "approve": {"action": "approve"},
-    "preview": {"acknowledged": True},
-    "conflict_choice": {"ruling_id": "cand-1", "verdicts": {"hype": "mild"}},
+    "conflict_choice": {"tags": {"hype": "mild"}, "promoted_from_ruling_id": "cand-1"},
 }
+# A preview card saves no answer, so it has nothing to import.
 _KIND_SPECS: dict[str, dict[str, Any]] = {
     "binary": {"kind": "binary", "positive": "present", "negative": "absent"},
     "tags": {"kind": "tags", "tags": ["hype", "jargon"]},
@@ -933,7 +933,6 @@ _KIND_SPECS: dict[str, dict[str, Any]] = {
     "choice": {"kind": "choice", "choices": ["keep", "drop"]},
     "ack": {"kind": "ack", "actions": ["ack"]},
     "approve": {"kind": "approve", "actions": ["approve", "dismiss"]},
-    "preview": {"kind": "preview", "command": "echo x"},
     "conflict_choice": {
         "kind": "conflict_choice",
         "tags": ["hype"],
@@ -1016,7 +1015,7 @@ def _register_recording_adapter(
 
 @pytest.mark.parametrize(
     "kind",
-    ["binary", "tags", "classify", "ack", "approve", "preview", "conflict_choice", "choice"],
+    ["binary", "tags", "classify", "ack", "approve", "conflict_choice", "choice"],
 )
 def test_import_each_kind_from_v2_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str

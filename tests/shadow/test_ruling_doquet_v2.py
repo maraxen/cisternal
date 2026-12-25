@@ -1213,3 +1213,15 @@ def test_no_page_embeds_ruling_v1(tmp_path: Path) -> None:
         html = render(packet, "page")
         assert "ruling.v1" not in html
         assert _embedded(html)["schema"] == "doquet/2"
+
+
+def test_blind_approve_ships_v2(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-blind-approve",
+        {"kind": "approve", "actions": ["approve", "dismiss"]},
+    )
+    packet = _packet(tmp_path, [item])
+    doc = to_ruling_v2(packet)
+    assert doc["epistemic_mode"] == "blind"
+    assert doquet.v2.validate(doc) == []
+    assert doc["items"][0]["ruling"]["kind"] == "approve"

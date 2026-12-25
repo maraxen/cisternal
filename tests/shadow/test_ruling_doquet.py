@@ -179,7 +179,7 @@ def test_doquet_channel_record_imports_cleanly(tmp_path: Path) -> None:
     # Channel invariant: item_id == client_id == the page item's derived id.
     page_item = _embedded(render(packet, "page"))["items"][0]
     record["client_id"] = record["item_id"] = page_item["item_id"]
-    assert record["client_id"] == record["item_id"] == page_item["item_id"]
+    assert page_item["item_id"] == client_id_for(packet.packet_id, "feat|k1")
     out_dir = tmp_path / "page_export"
     _write_channel_doc(out_dir, record)
 
@@ -255,13 +255,21 @@ def test_mixed_packet_is_refused(tmp_path: Path) -> None:
 
 
 def test_blind_packet_with_nested_forbidden_key_still_refused(tmp_path: Path) -> None:
+    # Positive control: the same card with a harmless nested key renders.
+    ok_card = {
+        "card": list(CARD["card"]),
+        "data": {"item": {"body": "synthetic", "nested": {"other": "fine"}}},
+    }
+    ok_packet = _packet(tmp_path, [replace(_item("k1"), card=ok_card)])
+    assert _embedded(render(ok_packet, "page"))["epistemic_mode"] == "blind"
+
     leak_card = {
         "card": list(CARD["card"]),
-        "data": {"item": {"body": "synthetic"}, "extra": {"reason": "leak"}},
+        "data": {"item": {"body": "synthetic", "nested": {"reason": "leak"}}},
     }
     bad = _item("k1")
     packet = _packet(tmp_path, [replace(bad, card=leak_card)])
-    with pytest.raises((PacketError, doquet.PacketError)):
+    with pytest.raises((PacketError, doquet.PacketError), match="forbidden key"):
         render(packet, "page")
 
 

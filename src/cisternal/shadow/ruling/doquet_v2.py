@@ -478,7 +478,7 @@ def to_ruling_v2(packet: RulingPacket) -> dict[str, Any]:
         names = ", ".join(blocking)
         noun = "adapter" if len(blocking) == 1 else "adapters"
         raise PacketError(
-            f"{noun} {names} cannot ship doquet/2: every page item needs a card and a known answer kind"
+            f"{noun} {names} cannot ship doquet/2: every page item needs a card and a valid answer"
         )
 
     needles = _packet_needles(packet)
