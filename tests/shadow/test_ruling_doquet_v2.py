@@ -1211,8 +1211,10 @@ def test_no_page_embeds_ruling_v1(tmp_path: Path) -> None:
         )
     for packet in packets:
         html = render(packet, "page")
-        assert "ruling.v1" not in html
-        assert _embedded(html)["schema"] == "doquet/2"
+        embedded = _embedded(html)
+        assert embedded["schema"] == "doquet/2"
+        assert "schema_version" not in embedded
+        assert "ruling.v1" not in json.dumps(embedded)
 
 
 def test_blind_approve_ships_v2(tmp_path: Path) -> None:
