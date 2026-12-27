@@ -1074,8 +1074,8 @@ def test_import_answers_from_an_older_page(
         ),
     )
     source = tmp_path / "page"
-    raw_answer = {"kind": "binary", "value": "present"}
-    derived_answer = {"kind": "binary", "value": "absent"}
+    raw_answer = {"value": "present"}
+    derived_answer = {"value": "absent"}
     _write_kind_doc(
         source,
         "doc-raw",
@@ -1103,3 +1103,193 @@ def test_import_answers_from_an_older_page(
     by_id = {ruling.item_id: ruling.answer for ruling in calls[0]}
     assert by_id[raw_item.item_id] == raw_answer
     assert by_id[derived_item.item_id] == derived_answer
+
+
+def _write_timed_doc(
+    source: Path,
+    doc_id: str,
+    *,
+    item_id: str,
+    packet_id: str | None,
+    answer: dict[str, Any],
+    ruled_at: str,
+    rev: int,
+) -> None:
+    target = source / "cisternal_rulings"
+    target.mkdir(parents=True, exist_ok=True)
+    doc: dict[str, Any] = {
+        "item_id": item_id,
+        "answer": answer,
+        "rewrite": None,
+        "viewer_id": "viewer-1",
+        "ruled_at": ruled_at,
+        "rev": rev,
+    }
+    if packet_id is not None:
+        doc["packet_id"] = packet_id
+    (target / f"{doc_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("older_name", "newer_name"),
+    [("a-older", "z-newer"), ("z-older", "a-newer")],
+)
+def test_import_keeps_latest_answer_when_two_docs_name_the_same_item(
+    tmp_path: Path, older_name: str, newer_name: str
+) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    derived = client_id_for(packet.packet_id, "feat|k1")
+    source = tmp_path / "page"
+    _write_timed_doc(
+        source,
+        older_name,
+        item_id="feat|k1",
+        packet_id=packet.packet_id,
+        answer={"value": "present"},
+        ruled_at="2026-12-20T10:00:00+00:00",
+        rev=3,
+    )
+    _write_timed_doc(
+        source,
+        newer_name,
+        item_id=derived,
+        packet_id=packet.packet_id,
+        answer={"value": "absent"},
+        ruled_at="2026-12-27T10:00:00.000Z",
+        rev=1,
+    )
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    labels = _labels(records)
+    assert len(labels) == 1
+    assert labels[0]["label"] is False
+    assert report.imported == ["feat|k1"]
+    assert report.superseded == ["feat|k1"]
+    assert report.refused == {}
+
+
+@pytest.mark.parametrize(
+    ("older_name", "newer_name"),
+    [("a-older", "z-newer"), ("z-older", "a-newer")],
+)
+def test_labels_out_keeps_latest_answer_when_two_docs_name_the_same_item(
+    tmp_path: Path, older_name: str, newer_name: str
+) -> None:
+    records = tmp_path / "logs"
+    packet = _packet(records)
+    derived = client_id_for(packet.packet_id, "feat|k1")
+    source = tmp_path / "page"
+    _write_timed_doc(
+        source,
+        older_name,
+        item_id="feat|k1",
+        packet_id=packet.packet_id,
+        answer={"value": "present"},
+        ruled_at="2026-12-20T10:00:00+00:00",
+        rev=3,
+    )
+    _write_timed_doc(
+        source,
+        newer_name,
+        item_id=derived,
+        packet_id=packet.packet_id,
+        answer={"value": "absent"},
+        ruled_at="2026-12-27T10:00:00.000Z",
+        rev=1,
+    )
+    labels_out = tmp_path / "labels.jsonl"
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=labels_out, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    written = [
+        json.loads(line)["fields"]
+        for line in labels_out.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(written) == 1
+    assert written[0]["label"] is False
+    assert report.imported == ["feat|k1"]
+    assert report.superseded == ["feat|k1"]
+
+
+def test_newer_refused_document_does_not_replace_older_accepted(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    derived = client_id_for(packet.packet_id, "feat|k1")
+    source = tmp_path / "page"
+    _write_timed_doc(
+        source,
+        "a-older",
+        item_id="feat|k1",
+        packet_id=packet.packet_id,
+        answer={"value": "present"},
+        ruled_at="2026-12-20T10:00:00+00:00",
+        rev=3,
+    )
+    _write_timed_doc(
+        source,
+        "z-newer",
+        item_id=derived,
+        packet_id=None,
+        answer={"value": "absent"},
+        ruled_at="2026-12-27T10:00:00.000Z",
+        rev=1,
+    )
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    labels = _labels(records)
+    assert len(labels) == 1
+    assert labels[0]["label"] is True
+    assert report.imported == ["feat|k1"]
+    assert report.superseded == []
+
+
+def test_newer_skip_defers_item_and_does_not_write_older_answer(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    derived = client_id_for(packet.packet_id, "feat|k1")
+    source = tmp_path / "page"
+    _write_timed_doc(
+        source,
+        "a-older",
+        item_id="feat|k1",
+        packet_id=packet.packet_id,
+        answer={"value": "present"},
+        ruled_at="2026-12-20T10:00:00+00:00",
+        rev=3,
+    )
+    _write_timed_doc(
+        source,
+        "z-newer",
+        item_id=derived,
+        packet_id=packet.packet_id,
+        answer={"skipped": True},
+        ruled_at="2026-12-27T10:00:00.000Z",
+        rev=1,
+    )
+
+    report = import_labels(
+        source, packet, confirm_owner=False, labels_out=None, records_dir=records,
+        page_url=PAGE_URL,
+    )
+
+    assert _labels(records) == []
+    assert report.imported == []
+    assert report.deferred == ["feat|k1"]
+    assert report.superseded == ["feat|k1"]
+    assert "feat|k1" in report.still_open

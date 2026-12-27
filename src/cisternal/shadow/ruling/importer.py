@@ -12,6 +12,7 @@ import socket
 import time
 import uuid
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -63,11 +64,54 @@ def _merge_into(report: ImportReport, sub: ImportReport) -> None:
     report.deferred.extend(sub.deferred)
     report.refused.update(sub.refused)
     report.not_written.extend(sub.not_written)
+    report.superseded.extend(sub.superseded)
 
 
 def _is_owner_skip(ruling: OwnerRuling) -> bool:
     """True when the owner skipped the item on the page (not yet ruled)."""
     return isinstance(ruling.answer, dict) and ruling.answer.get("skipped") is True
+
+
+_OLDEST = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _ruled_instant(ruling: OwnerRuling) -> datetime:
+    """Parse `ruled_at` as a time. Missing or unreadable values count as oldest."""
+    raw = ruling.ruled_at.strip() if isinstance(ruling.ruled_at, str) else ""
+    if not raw:
+        return _OLDEST
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return _OLDEST
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _ruling_rank(ruling: OwnerRuling) -> tuple[datetime, int]:
+    version = ruling.doc_version if isinstance(ruling.doc_version, int) else -1
+    return (_ruled_instant(ruling), version)
+
+
+def _keep_latest_accepted(
+    accepted: list[OwnerRuling],
+) -> tuple[list[OwnerRuling], list[str]]:
+    """Keep one accepted ruling per item: latest `ruled_at`, then higher `doc_version`."""
+    best: dict[str, OwnerRuling] = {}
+    order: list[str] = []
+    counts: dict[str, int] = {}
+    for ruling in accepted:
+        counts[ruling.item_id] = counts.get(ruling.item_id, 0) + 1
+        current = best.get(ruling.item_id)
+        if current is None:
+            best[ruling.item_id] = ruling
+            order.append(ruling.item_id)
+        elif _ruling_rank(ruling) > _ruling_rank(current):
+            best[ruling.item_id] = ruling
+    winners = [best[item_id] for item_id in order]
+    superseded = [item_id for item_id in order if counts[item_id] > 1]
+    return winners, superseded
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -283,12 +327,19 @@ def import_labels(
         raise ImportUsageError("--page-url applies to a page directory, not a sheet labels.json")
 
     report = ImportReport()
-    rulings: list[OwnerRuling] = []
+    accepted: list[OwnerRuling] = []
     for _packet_id, ruling in entries:
         reason = packet_refusal(ruling, packet)
         if reason is not None:
             report.refused[ruling.item_id] = reason
-        elif _is_owner_skip(ruling):
+        else:
+            accepted.append(ruling)
+    kept, superseded = _keep_latest_accepted(accepted)
+    report.superseded.extend(superseded)
+
+    rulings: list[OwnerRuling] = []
+    for ruling in kept:
+        if _is_owner_skip(ruling):
             # Not ruled yet: not routed, not written; stays in still_open.
             report.deferred.append(ruling.item_id)
         else:

@@ -1227,3 +1227,98 @@ def test_blind_approve_ships_v2(tmp_path: Path) -> None:
     assert doc["epistemic_mode"] == "blind"
     assert doquet.v2.validate(doc) == []
     assert doc["items"][0]["ruling"]["kind"] == "approve"
+
+
+def test_conflict_choice_keeps_batch_kind_from_triage_meta(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-conflict-batch",
+        {
+            "kind": "conflict_choice",
+            "tags": ["hype"],
+            "severities": ["clear", "mild"],
+            "candidates": [{"ruling_id": "cand-1", "verdicts": {"hype": "mild"}}],
+        },
+        show={
+            "text": "t conflict batch",
+            "triage_meta": {"batch_kind": "promote_relayed"},
+        },
+    )
+    packet = _packet(tmp_path, [item])
+    assert v2_ready(packet) == (True, [])
+    doc = to_ruling_v2(packet)
+    assert doquet.v2.validate(doc) == []
+    assert doc["items"][0]["ruling"]["batch_kind"] == "promote_relayed"
+
+
+@pytest.mark.parametrize(
+    "choices",
+    [
+        [{"value": 1}],
+        [{"value": None}],
+        [1],
+        [None],
+    ],
+)
+def test_choice_value_that_is_not_a_string_is_not_ready(
+    tmp_path: Path, choices: list[Any]
+) -> None:
+    item = _item_with_answer(
+        "subj-choice-bad",
+        {"kind": "choice", "choices": choices},
+        adapter="adapter.alpha",
+    )
+    packet = _packet(tmp_path, [item])
+    assert v2_ready(packet) == (False, ["adapter.alpha"])
+    with pytest.raises(PacketError, match="adapter.alpha"):
+        to_ruling_v2(packet)
+
+
+@pytest.mark.parametrize(
+    ("answer", "show"),
+    [
+        (
+            {
+                "kind": "conflict_choice",
+                "tags": "hype",
+                "severities": ["clear", "mild"],
+                "candidates": [{"ruling_id": "cand-1", "verdicts": {"hype": "mild"}}],
+            },
+            {"text": "t conflict tags", "triage_meta": {}},
+        ),
+        (
+            {
+                "kind": "conflict_choice",
+                "tags": ["hype"],
+                "severities": "clear",
+                "candidates": [{"ruling_id": "cand-1", "verdicts": {"hype": "mild"}}],
+            },
+            {"text": "t conflict sev", "triage_meta": {}},
+        ),
+        (
+            {
+                "kind": "conflict_choice",
+                "tags": ["hype"],
+                "severities": ["clear", "mild"],
+                "candidates": "x",
+            },
+            {"text": "t conflict cand", "triage_meta": {}},
+        ),
+        (
+            {"kind": "approve", "actions": ["approve"], "candidates": "x"},
+            {"text": "t approve cand", "triage_meta": {}},
+        ),
+    ],
+)
+def test_non_list_list_field_is_not_ready(
+    tmp_path: Path, answer: dict[str, Any], show: dict[str, Any]
+) -> None:
+    item = _item_with_answer(
+        "subj-bad-list",
+        answer,
+        adapter="adapter.alpha",
+        show=show,
+    )
+    packet = _packet(tmp_path, [item])
+    assert v2_ready(packet) == (False, ["adapter.alpha"])
+    with pytest.raises(PacketError, match="adapter.alpha"):
+        to_ruling_v2(packet)

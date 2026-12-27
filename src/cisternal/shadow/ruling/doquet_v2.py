@@ -96,6 +96,20 @@ def _optional_list(value: Any) -> list[Any] | None:
     return list(value) if isinstance(value, list) else None
 
 
+def _list_field_ok(answer: dict[str, Any], key: str) -> bool:
+    """True when `key` is absent, None, or a list."""
+    if key not in answer or answer[key] is None:
+        return True
+    return isinstance(answer[key], list)
+
+
+def _choice_entry_ok(choice: Any) -> bool:
+    """True when a choice is a string, or a dict whose `value` is a string."""
+    if isinstance(choice, str):
+        return True
+    return isinstance(choice, dict) and isinstance(choice.get("value"), str)
+
+
 def _nonempty_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value != "" else None
 
@@ -149,12 +163,27 @@ def _answer_v2_ready(item: RulingItem) -> bool:
         shaped = options is None or isinstance(options, list)
     elif kind == "choice":
         choices = answer.get("choices")
-        shaped = isinstance(choices, list) and len(choices) > 0
-    elif kind in {"ack", "approve"}:
+        shaped = (
+            isinstance(choices, list)
+            and len(choices) > 0
+            and all(_choice_entry_ok(choice) for choice in choices)
+        )
+    elif kind == "ack":
         actions = answer.get("actions")
         shaped = actions is None or isinstance(actions, list)
+    elif kind == "approve":
+        actions = answer.get("actions")
+        shaped = (actions is None or isinstance(actions, list)) and _list_field_ok(
+            answer, "candidates"
+        )
+    elif kind == "conflict_choice":
+        shaped = (
+            _list_field_ok(answer, "tags")
+            and _list_field_ok(answer, "severities")
+            and _list_field_ok(answer, "candidates")
+        )
     else:
-        shaped = kind in {"preview", "conflict_choice"}
+        shaped = kind == "preview"
     if not shaped:
         return False
     try:
@@ -309,12 +338,15 @@ def _ruling_for(item: RulingItem) -> dict[str, Any]:
         extra = _present_fields(
             answer, (*display, "default_verdicts", "default_rewrite")
         )
-        return doquet.v2.rulings.conflict(
-            tags=_optional_list(answer.get("tags")),
-            severities=_optional_list(answer.get("severities")),
-            allow_rewrite=answer.get("allow_rewrite"),
-            candidates=filtered or None,
-            **extra,
+        return _with_batch_kind(
+            item,
+            doquet.v2.rulings.conflict(
+                tags=_optional_list(answer.get("tags")),
+                severities=_optional_list(answer.get("severities")),
+                allow_rewrite=answer.get("allow_rewrite"),
+                candidates=filtered or None,
+                **extra,
+            ),
         )
     raise PacketError(f"unmapped answer kind {kind!r} for doquet/2")
 
