@@ -290,7 +290,7 @@ def _ruling_for(item: RulingItem) -> dict[str, Any]:
         return _with_batch_kind(
             item,
             doquet.v2.rulings.classify(
-                list(options) if isinstance(options, list) else None,
+                cast("list[str]", list(options)) if isinstance(options, list) else None,
                 **_present_fields(answer, (*display, "note_required_for")),
             ),
         )
