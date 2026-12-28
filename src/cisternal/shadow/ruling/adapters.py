@@ -47,6 +47,8 @@ class ImportReport:
     refused: dict[str, str] = field(default_factory=dict)
     not_written: list[str] = field(default_factory=list)
     still_open: list[str] = field(default_factory=list)
+    # Item ids whose earlier accepted ruling was replaced by a later one.
+    superseded: list[str] = field(default_factory=list)
 
 
 @runtime_checkable

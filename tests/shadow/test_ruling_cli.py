@@ -159,10 +159,12 @@ def test_cli_page_mixed_packet_exits_2(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     triage = replace(
-        _item(0), show={"text": "t0", "triage_meta": {"batch_kind": "ack"}}
+        _item(0),
+        card=_CLI_CARD,
+        show={"text": "t0", "triage_meta": {"batch_kind": "ack"}},
     )
     packet = build_packet(
-        [triage, _item(1)],
+        [triage, replace(_item(1), card=_CLI_CARD)],
         Origin(
             host=socket.gethostname(),
             store_kind="cisternal_records",
@@ -172,7 +174,7 @@ def test_cli_page_mixed_packet_exits_2(
         ),
     )
     packet_path = tmp_path / "ruling_packet.json"
-    packet_path.write_text(packet.to_json() + "\n", encoding="utf-8")
+    packet_path.write_text(packet.to_json(include_card=True) + "\n", encoding="utf-8")
     out = tmp_path / "ruling_page.html"
 
     with pytest.raises(SystemExit) as exit_info:
@@ -280,3 +282,62 @@ def test_sheet_summary_has_no_schema(
     assert "schema" not in summary
     assert summary["mode"] == "sheet"
     assert out.exists()
+
+
+_CLI_CARD = {
+    "card": [
+        {"id": "root", "component": "Card", "children": ["t"]},
+        {"id": "t", "component": "Text", "text": {"@path": "/item/body"}},
+    ],
+    "data": {"item": {"body": "synthetic"}},
+}
+
+
+def test_cli_page_schema_is_always_doquet_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    packet = build_packet(
+        [replace(_item(0), card=_CLI_CARD)],
+        Origin(
+            host=socket.gethostname(),
+            store_kind="cisternal_records",
+            store_path=str(tmp_path / "store"),
+            session_id="sess-1",
+            task_id="000000_example",
+        ),
+    )
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json(include_card=True) + "\n", encoding="utf-8")
+    out = tmp_path / "ruling_page.html"
+
+    with pytest.raises(SystemExit) as exit_info:
+        app(["shadow", "page", "--packet", str(packet_path), "--out", str(out)])
+    assert exit_info.value.code in (0, None)
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["schema"] == "doquet/2"
+
+
+def test_cli_page_without_card_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    packet = build_packet(
+        [_item(0)],
+        Origin(
+            host=socket.gethostname(),
+            store_kind="cisternal_records",
+            store_path=str(tmp_path / "store"),
+            session_id="sess-1",
+            task_id="000000_example",
+        ),
+    )
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json() + "\n", encoding="utf-8")
+    out = tmp_path / "ruling_page.html"
+
+    with pytest.raises(SystemExit) as exit_info:
+        app(["shadow", "page", "--packet", str(packet_path), "--out", str(out)])
+    assert exit_info.value.code == 2
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert "fake" in err
+    assert "Traceback" not in err

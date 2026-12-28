@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from cisternal.cli import app
+from cisternal.shadow.ruling.doquet_v2 import client_id_for
 from cisternal.shadow.ruling.packet import Origin, RulingItem, build_packet, load_packet
 from cisternal.shadow.ruling.render import render
 
@@ -26,6 +27,13 @@ ORIGIN = Origin(
 )
 
 HOSTILE = "</script><b>x"
+CARD = {
+    "card": [
+        {"id": "root", "component": "Card", "children": ["t"]},
+        {"id": "t", "component": "Text", "text": {"@path": "/item/body"}},
+    ],
+    "data": {"item": {"body": "synthetic"}},
+}
 
 
 def _binary(i: int, text: str = "text") -> RulingItem:
@@ -38,6 +46,7 @@ def _binary(i: int, text: str = "text") -> RulingItem:
         answer={"kind": "binary", "positive": "present", "negative": "absent"},
         show={"text": text, "context": "ctx", "surface": "surf", "image_svg": None},
         adapter="fake",
+        card={**CARD, "data": {"item": {"body": text}}},
     )
 
 
@@ -56,6 +65,7 @@ def _tags(i: int) -> RulingItem:
         },
         show={"text": "a sentence", "context": None, "surface": "prose", "image_svg": None},
         adapter="fake",
+        card=CARD,
     )
 
 
@@ -74,8 +84,9 @@ def _packet_block(html: str) -> str:
     return match.group(1)
 
 
-def _item_json(block: str, item_id: str) -> dict:
-    return next(i for i in json.loads(block)["items"] if i["item_id"] == item_id)
+def _item_json(block: str, packet, item_id: str) -> dict:
+    derived = client_id_for(packet.packet_id, item_id)
+    return next(i for i in json.loads(block)["items"] if i["item_id"] == derived)
 
 
 def test_render_escapes_markup(packet):
@@ -85,7 +96,8 @@ def test_render_escapes_markup(packet):
     block = _packet_block(html)
     assert "<" not in block
     assert json.loads(block)["packet_id"] == packet.packet_id
-    assert _item_json(block, "feat|k1")["show"]["text"] == HOSTILE
+    assert json.loads(block)["schema"] == "doquet/2"
+    assert _item_json(block, packet, "feat|k1")["data"]["item"]["body"] == HOSTILE
 
 
 
@@ -105,9 +117,11 @@ def test_binary_and_tags_controls(packet):
     html = render(packet, "page")
     block = _packet_block(html)
 
-    binary = _item_json(block, "feat|k1")["answer"]
-    assert binary == {"kind": "binary", "positive": "present", "negative": "absent"}
-    tags = _item_json(block, "tone|t2")["answer"]
+    binary = _item_json(block, packet, "feat|k1")["ruling"]
+    assert binary["kind"] == "choice"
+    assert binary["positive"] == "present"
+    assert binary["negative"] == "absent"
+    tags = _item_json(block, packet, "tone|t2")["ruling"]
     assert tags["severities"] == ["clear", "mild"]
     assert tags["allow_rewrite"] is True
 
@@ -154,6 +168,7 @@ def _sheet_only_packet():
         show={"text": "SHEET-ONLY-TEXT", "context": None, "surface": None,
               "image_svg": "<svg><not-closed"},
         adapter="fake",
+        card=CARD,
     )
     return build_packet([bad, _binary(4)], ORIGIN)
 
@@ -203,6 +218,7 @@ def test_sheet_only_svg_is_in_sheet_not_page():
         answer={"kind": "binary", "positive": "yes", "negative": "no"},
         show={"text": "big one", "context": None, "surface": None, "image_svg": svg},
         adapter="fake",
+        card=CARD,
     )
     packet = build_packet([big, _binary(5)], ORIGIN)
     assert [it.item_id for it in packet.sheet_items] == ["feat|big"]
@@ -239,7 +255,9 @@ def test_unknown_mode_is_refused(packet):
 
 def test_cli_page_and_sheet_write_html(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     packet_file = tmp_path / "ruling_packet.json"
-    packet_file.write_text(build_packet([_binary(3)], ORIGIN).to_json(), encoding="utf-8")
+    packet_file.write_text(
+        build_packet([_binary(3)], ORIGIN).to_json(include_card=True), encoding="utf-8"
+    )
     page_out = tmp_path / "page.html"
     sheet_out = tmp_path / "sheet.html"
 

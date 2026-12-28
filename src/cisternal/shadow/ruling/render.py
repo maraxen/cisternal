@@ -1,8 +1,8 @@
 """Render the owner ruling page (Path A) or offline sheet (Path B), spec §5.2 and §5.5.
 
-Page mode renders through doquet's standalone shell. When every page item has a
-v2 card and a binary or tags answer, the page is `doquet.standalone_page` of a
-doquet/2 packet; otherwise it falls back to ruling.v1. Sheet mode renders from
+Page mode renders through doquet's standalone shell as a doquet/2 packet. Every
+page item needs a card and a valid answer; otherwise the page is refused
+and names the adapter. Sheet mode renders from
 `template.html` (shipped as package data), whose `/*@page*/ ... /*@/page*/`
 blocks are stripped at render time and whose `/*@sheet*/ ... /*@/sheet*/`
 blocks are kept, so the sheet carries no capability code. The sheet embeds the
@@ -13,18 +13,13 @@ packet text can never close the script tag.
 from __future__ import annotations
 
 import importlib.resources
-import logging
 import re
-from dataclasses import replace
 from typing import Literal
 
 import doquet
 
-from cisternal.shadow.ruling.doquet_packet import to_ruling_v1
-from cisternal.shadow.ruling.doquet_v2 import to_ruling_v2, v2_ready
+from cisternal.shadow.ruling.doquet_v2 import to_ruling_v2
 from cisternal.shadow.ruling.packet import RulingPacket
-
-_log = logging.getLogger("cisternal.shadow.ruling")
 
 Mode = Literal["page", "sheet"]
 
@@ -51,26 +46,11 @@ def _embed_json(packet: RulingPacket) -> str:
 
 
 def _render_page(packet: RulingPacket) -> str:
-    """The Artifact page, built through the doquet shell."""
-    # Sheet-only items are text on the page; their SVG ships only in the sheet.
-    # Copy, do not mutate: the caller's packet keeps its SVG.
-    packet = replace(
-        packet,
-        sheet_items=[
-            replace(item, show={**item.show, "image_svg": None})
-            for item in packet.sheet_items
-        ],
-    )
-    ready, blocking = v2_ready(packet)
-    if ready:
-        return doquet.standalone_page(to_ruling_v2(packet))
-    if any(item.card is not None for item in packet.items):
-        for adapter in blocking:
-            _log.warning(
-                "ruling page falls back to doquet v1: adapter %s has items without a v2 card or with an answer kind other than binary or tags",
-                adapter,
-            )
-    return doquet.standalone_page(to_ruling_v1(packet))
+    """The Artifact page, built through the doquet shell.
+
+    `to_ruling_v2` ships sheet items as id and text only, so no SVG reaches the page.
+    """
+    return doquet.standalone_page(to_ruling_v2(packet))
 
 
 def render(packet: RulingPacket, mode: Mode) -> str:

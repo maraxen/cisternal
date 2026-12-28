@@ -56,7 +56,7 @@ class RulingItem:
 
     Shape: `{"card": [<doquet catalog components>], "data": {...}}`.
     cisternal sets the item id, ruling and facets when it builds the page.
-    The page is v2 only when every page item has a card. A card must not
+    Every page item needs a card. A card must not
     repeat any item's real id or subject key.
     """
 
