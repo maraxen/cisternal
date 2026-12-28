@@ -7,7 +7,7 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-28)
 
 ### Changed
 
