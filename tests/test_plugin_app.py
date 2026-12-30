@@ -387,7 +387,7 @@ def test_info_never_generates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 
 
 def test_disabled_marketplace_install_fails_without_writing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from cisternal.plugin import plugin_app
 
@@ -395,7 +395,7 @@ def test_disabled_marketplace_install_fails_without_writing(
     _import_from(_make_wheel(tmp_path, "fx_off"), "fx_off", monkeypatch)
     claude, log = _fake_claude(tmp_path)
     _run(plugin_app(_spec("fx_off")), ["install", "--claude-bin", str(claude)], exit_code=1)
-    assert "disabled" in caplog.text
+    assert "disabled" in capsys.readouterr().err
     assert not (tmp_path / "xdg" / "cisternal" / "config.toml").exists()
     assert _calls(log) == []
 
@@ -495,10 +495,10 @@ def test_dry_run_changes_nothing(tmp_path: Path, wheel_app) -> None:
 
 
 def test_surface_without_installer_points_at_export(
-    tmp_path: Path, wheel_app, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _run(wheel_app, ["install", "cursor", "--marketplace", str(tmp_path / "mkt")], exit_code=1)
-    assert "plugin export" in caplog.text
+    assert "plugin export" in capsys.readouterr().err
 
 
 def test_export_writes_any_surface(tmp_path: Path, wheel_app) -> None:
@@ -723,3 +723,47 @@ def test_antigravity_refuses_claude_only_flags(tmp_path: Path, wheel_app, flags:
 def test_antigravity_install_failure_exits_nonzero(tmp_path: Path, wheel_app) -> None:
     missing = str(tmp_path / "no-such-agy")
     _run(wheel_app, ["install", "antigravity", "--agy-bin", missing], exit_code=1)
+
+
+# ---------------------------------------------------------------------------
+# failures reach stderr, even when the host hides the cisternal logger
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def hidden_cisternal_logger():
+    """A host that does not surface the `cisternal` logger: no propagation, no output."""
+    import logging
+
+    logger = logging.getLogger("cisternal")
+    saved_propagate, saved_handlers = logger.propagate, list(logger.handlers)
+    logger.propagate = False
+    logger.addHandler(logging.NullHandler())
+    yield
+    logger.propagate = saved_propagate
+    logger.handlers = saved_handlers
+
+
+@pytest.mark.parametrize(
+    "argv", [["update", "cursor"], ["update", "cursor", "--dry-run"], ["install", "cursor", "--dry-run"]]
+)
+def test_failure_reaches_stderr_when_the_logger_is_hidden(
+    tmp_path: Path,
+    wheel_app,
+    capsys: pytest.CaptureFixture[str],
+    hidden_cisternal_logger: None,
+    argv: list[str],
+) -> None:
+    _run(wheel_app, argv, exit_code=1)
+    err_lines = capsys.readouterr().err.splitlines()
+    errors = [line for line in err_lines if line.startswith("error:")]
+    assert len(errors) == 1
+    assert "no installer for surface 'cursor'" in errors[0]
+
+
+def test_failure_is_printed_once_under_default_logging(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(wheel_app, ["install", "cursor", "--dry-run"], exit_code=1)
+    err = capsys.readouterr().err
+    assert err.count("no installer for surface 'cursor'") == 1

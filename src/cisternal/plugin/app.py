@@ -590,7 +590,10 @@ def _ensure_sessions_config(bundle: AssetBundle, *, dry_run: bool) -> None:
 
 
 def _fail(exc: Exception) -> NoReturn:
-    _log.error("cisternal.plugin: %s", exc)
+    # Printed, not logged: a host can hide the cisternal logger. The DEBUG
+    # record keeps the same failure in logs without a second copy on screen.
+    print(f"error: {exc}", file=sys.stderr)
+    _log.debug("cisternal.plugin: %s", exc)
     raise SystemExit(1) from exc
 
 

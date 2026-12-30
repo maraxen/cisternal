@@ -351,7 +351,7 @@ def test_failed_install_or_update_never_calls_post_install(
 
 
 def test_post_install_plugin_error_exits_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from cisternal.plugin import PluginError, PluginSpec, plugin_app
 
@@ -369,4 +369,4 @@ def test_post_install_plugin_error_exits_cleanly(
         ["install", "claude", "--marketplace", str(tmp_path / "mkt"), "--claude-bin", str(claude)],
         exit_code=1,
     )
-    assert "hook wiring failed" in caplog.text
+    assert "hook wiring failed" in capsys.readouterr().err

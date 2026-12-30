@@ -7,6 +7,10 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+### Fixed
+
+- **Plugin command failures always reach the terminal (debt 4107).** `plugin install`, `plugin update` and `plugin export` print a failure as `error: <message>` to stderr and still exit 1. The message used to go only to the `cisternal` logger, so a host that hides that logger showed nothing. The same failure is also logged at DEBUG, so it appears once on screen under default logging.
+
 ## 0.2.1 (2026-12-30)
 
 ### Changed
