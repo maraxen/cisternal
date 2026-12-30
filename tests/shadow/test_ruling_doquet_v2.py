@@ -1322,3 +1322,92 @@ def test_non_list_list_field_is_not_ready(
     assert v2_ready(packet) == (False, ["adapter.alpha"])
     with pytest.raises(PacketError, match="adapter.alpha"):
         to_ruling_v2(packet)
+
+
+def test_ack_required_quote_reaches_page(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-ack-required",
+        {
+            "kind": "ack",
+            "actions": ["ack"],
+            "fields_required_for": {"ack": ["quote"]},
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
+    assert ruling["fields_required_for"] == {"ack": ["quote"]}
+
+
+def test_approve_required_boxes_reach_page(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-approve-required",
+        {
+            "kind": "approve",
+            "actions": ["approve", "dismiss"],
+            "fields_required_for": {"approve": ["quote", "reviewed"]},
+        },
+    )
+    doc = to_ruling_v2(_packet(tmp_path, [item]))
+    assert doquet.v2.validate(doc) == []
+    ruling = doc["items"][0]["ruling"]
+    assert ruling["fields_required_for"] == {"approve": ["quote", "reviewed"]}
+
+
+def test_required_boxes_absent_when_not_asked(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-ack-plain",
+        {"kind": "ack", "actions": ["ack"]},
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
+    assert "fields_required_for" not in ruling
+
+
+def test_required_boxes_never_sent_for_other_kinds(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-binary-boxes",
+        {
+            "kind": "binary",
+            "positive": "present",
+            "negative": "absent",
+            "fields_required_for": {"present": ["quote"]},
+        },
+    )
+    ruling = to_ruling_v2(_packet(tmp_path, [item]))["items"][0]["ruling"]
+    assert "fields_required_for" not in ruling
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"kind": "ack", "actions": ["ack"], "fields_required_for": {"ack": ["reviewed"]}},
+        {"kind": "ack", "actions": ["ack"], "fields_required_for": {"ack": "quote"}},
+        {
+            "kind": "approve",
+            "actions": ["approve", "dismiss"],
+            "fields_required_for": {"not-an-action": ["quote"]},
+        },
+    ],
+)
+def test_malformed_required_boxes_refused_naming_adapter(
+    tmp_path: Path, answer: dict[str, Any]
+) -> None:
+    item = _item_with_answer("subj-bad-boxes", answer, adapter="adapter.bad.boxes")
+    packet = _packet(tmp_path, [item, _binary("subj-ok-boxes", adapter="adapter.ok")])
+    with pytest.raises(PacketError) as exc:
+        to_ruling_v2(packet)
+    message = str(exc.value)
+    assert "adapter.bad.boxes" in message
+    assert "adapter.ok" not in message
+
+
+def test_required_boxes_reach_rendered_page(tmp_path: Path) -> None:
+    item = _item_with_answer(
+        "subj-render-boxes",
+        {
+            "kind": "approve",
+            "actions": ["approve", "dismiss"],
+            "fields_required_for": {"approve": ["candidate"]},
+        },
+    )
+    html = render(_packet(tmp_path, [item]), "page")
+    ruling = _embedded(html)["items"][0]["ruling"]
+    assert ruling["fields_required_for"] == {"approve": ["candidate"]}

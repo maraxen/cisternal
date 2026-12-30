@@ -258,7 +258,7 @@ dev = [
 requires-dist = [
     { name = "cisternal-core", editable = "packages/cisternal-core" },
     { name = "cyclopts", specifier = ">=4.18.0,<6" },
-    { name = "doquet", specifier = ">=0.3.1,<0.6" },
+    { name = "doquet", specifier = ">=0.4.1,<0.6" },
     { name = "fastmcp", specifier = ">=4" },
     { name = "fastmcp", marker = "extra == 'gateway'", specifier = ">=4.0.10,<4.1" },
     { name = "joserfc", specifier = ">=1.7.1" },
