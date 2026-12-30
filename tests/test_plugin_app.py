@@ -767,3 +767,168 @@ def test_failure_is_printed_once_under_default_logging(
     _run(wheel_app, ["install", "cursor", "--dry-run"], exit_code=1)
     err = capsys.readouterr().err
     assert err.count("no installer for surface 'cursor'") == 1
+
+
+# ---------------------------------------------------------------------------
+# update --dry-run checks what the real update would do (debt 4661)
+# ---------------------------------------------------------------------------
+
+
+def _error_line(err: str) -> str:
+    lines = [line for line in err.splitlines() if line.startswith("error:")]
+    assert len(lines) == 1, err
+    return lines[0]
+
+
+def _would_update(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("would update")]
+
+
+def test_claude_update_dry_run_refuses_like_the_real_update_when_nothing_is_installed(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mkt = tmp_path / "mkt"
+    claude, log = _fake_claude(tmp_path)
+    _run(wheel_app, ["update", "--dry-run", "--marketplace", str(mkt), "--claude-bin", str(claude)], exit_code=1)
+    captured = capsys.readouterr()
+    assert "would" not in captured.out
+    dry_error = _error_line(captured.err)
+
+    _run(wheel_app, ["update", "--marketplace", str(mkt), "--claude-bin", str(claude)], exit_code=1)
+    assert _error_line(capsys.readouterr().err) == dry_error
+    assert _mutating(log) == []
+
+
+def test_antigravity_update_dry_run_refuses_like_the_real_update_when_not_installed(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agy, log, _ = _fake_agy(tmp_path)
+    _run(wheel_app, ["update", "antigravity", "--dry-run", "--agy-bin", str(agy)], exit_code=1)
+    captured = capsys.readouterr()
+    assert "would" not in captured.out
+    dry_error = _error_line(captured.err)
+
+    _run(wheel_app, ["update", "antigravity", "--agy-bin", str(agy)], exit_code=1)
+    assert _error_line(capsys.readouterr().err) == dry_error
+    assert _mutating(log) == []
+
+
+def test_update_dry_run_fails_when_claude_is_missing(tmp_path: Path, wheel_app) -> None:
+    _run(
+        wheel_app,
+        ["update", "--dry-run", "--marketplace", str(tmp_path / "mkt"),
+         "--claude-bin", str(tmp_path / "no-such-claude")],
+        exit_code=1,
+    )
+
+
+def test_update_dry_run_names_a_project_install_at_its_scope(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mkt = tmp_path / "mkt"
+    claude, log = _fake_claude(
+        tmp_path,
+        installed={f"{PLUGIN}@cisternal-local": ("0.9.0+old", "project")},
+        marketplaces={"cisternal-local": str(mkt)},
+    )
+    _run(wheel_app, ["update", "--dry-run", "--marketplace", str(mkt), "--claude-bin", str(claude)])
+    lines = _would_update(capsys.readouterr().out)
+    assert len(lines) == 1
+    assert "scope=project" in lines[0] and "scope=user" not in lines[0]
+    assert "0.9.0+old" in lines[0]
+
+
+def test_update_dry_run_names_one_line_per_install_scope(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mkt = tmp_path / "mkt"
+    plugin_id = f"{PLUGIN}@cisternal-local"
+    claude, _ = _fake_claude(
+        tmp_path,
+        installed=[(plugin_id, "0.9.0+a", "user"), (plugin_id, "0.9.0+b", "project"),
+                   (plugin_id, "0.9.0+c", "local")],
+        marketplaces={"cisternal-local": str(mkt)},
+    )
+    _run(wheel_app, ["update", "--dry-run", "--marketplace", str(mkt), "--claude-bin", str(claude)])
+    lines = _would_update(capsys.readouterr().out)
+    assert len(lines) == 3
+    for scope, version in (("user", "0.9.0+a"), ("project", "0.9.0+b"), ("local", "0.9.0+c")):
+        matching = [line for line in lines if f"scope={scope}" in line]
+        assert len(matching) == 1 and version in matching[0]
+
+
+def test_update_dry_run_refuses_a_conflicting_registration_like_the_real_update(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mkt = tmp_path / "mkt"
+    claude, log = _fake_claude(
+        tmp_path,
+        installed={f"{PLUGIN}@cisternal-local": ("0.9.0+old", "user")},
+        marketplaces={"cisternal-local": str(tmp_path / "other")},
+    )
+    _run(wheel_app, ["update", "--dry-run", "--marketplace", str(mkt), "--claude-bin", str(claude)], exit_code=1)
+    captured = capsys.readouterr()
+    assert "would" not in captured.out
+    dry_error = _error_line(captured.err)
+
+    _run(wheel_app, ["update", "--marketplace", str(mkt), "--claude-bin", str(claude)], exit_code=1)
+    assert _error_line(capsys.readouterr().err) == dry_error
+    assert _mutating(log) == []
+
+
+def test_update_dry_run_writes_nothing_and_only_lists(tmp_path: Path, wheel_app) -> None:
+    mkt = tmp_path / "mkt"
+    claude, log = _fake_claude(
+        tmp_path,
+        installed={f"{PLUGIN}@cisternal-local": ("0.9.0+old", "user")},
+        marketplaces={"cisternal-local": str(mkt)},
+    )
+    _run(wheel_app, ["update", "--dry-run", "--marketplace", str(mkt), "--claude-bin", str(claude)])
+    assert not mkt.exists()
+    assert not (tmp_path / "xdg" / "cisternal" / "config.toml").exists()
+    calls = _calls(log)
+    assert calls and all("list" in call for call in calls)
+
+
+def test_update_dry_run_with_an_unconfigured_marketplace_writes_no_config(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    claude, log = _fake_claude(tmp_path)
+    _run(wheel_app, ["update", "--dry-run", "--claude-bin", str(claude)], exit_code=1)
+    assert "would write plugin_marketplace" not in capsys.readouterr().out
+    assert not (tmp_path / "xdg" / "cisternal" / "config.toml").exists()
+    assert _mutating(log) == []
+
+
+def test_claude_update_dry_run_reports_an_up_to_date_install(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mkt = tmp_path / "mkt"
+    first, _ = _fake_claude(tmp_path)
+    _run(wheel_app, ["install", "--marketplace", str(mkt), "--claude-bin", str(first)])
+    version = _published_version(mkt)
+
+    (tmp_path / "claude_calls.jsonl").unlink()
+    claude, log = _fake_claude(
+        tmp_path,
+        installed={f"{PLUGIN}@cisternal-local": (version, "user")},
+        marketplaces={"cisternal-local": str(mkt)},
+    )
+    _run(wheel_app, ["update", "--dry-run", "--marketplace", str(mkt), "--claude-bin", str(claude)])
+    out = capsys.readouterr().out
+    assert _would_update(out) == []
+    assert f"{PLUGIN}@cisternal-local is already up to date" in out
+    assert _mutating(log) == []
+
+
+def test_install_dry_run_works_without_claude_or_agy(
+    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(
+        wheel_app,
+        ["install", "--dry-run", "--marketplace", str(tmp_path / "mkt"),
+         "--claude-bin", str(tmp_path / "no-such-claude")],
+    )
+    assert f"would install (or update) {PLUGIN}@<marketplace> in Claude Code" in capsys.readouterr().out
+    _run(wheel_app, ["install", "antigravity", "--dry-run", "--agy-bin", str(tmp_path / "no-such-agy")])
+    assert f"would install (or update) {PLUGIN} in Antigravity" in capsys.readouterr().out

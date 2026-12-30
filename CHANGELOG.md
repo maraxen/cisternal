@@ -10,6 +10,7 @@ that ships them; unreleased work sits under "Unreleased".
 ### Fixed
 
 - **Plugin command failures always reach the terminal (debt 4107).** `plugin install`, `plugin update` and `plugin export` print a failure as `error: <message>` to stderr and still exit 1. The message used to go only to the `cisternal` logger, so a host that hides that logger showed nothing. The same failure is also logged at DEBUG, so it appears once on screen under default logging.
+- **`plugin update --dry-run` checks what the real update would do (debt 4661).** It runs the same checks as the update: a conflicting marketplace registration and an install that is not there are refused with the real update's error and exit 1. It then prints one `would update` line per install with its scope and installed version, or the same "already up to date" line the real update prints. It needs the `claude` (or `agy`) command to be available, because it lists installs first. It still writes nothing. `plugin install --dry-run` is unchanged.
 
 ## 0.2.1 (2026-12-30)
 
