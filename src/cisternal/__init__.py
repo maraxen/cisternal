@@ -48,7 +48,7 @@ HARD INVARIANT (C5/AC-M2-6):
 """
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cisternal.telemetry import (
     init_pipeline,
@@ -78,6 +78,28 @@ from cisternal.workspace import (
     resolve_workspace_root,
     workspace_root_context,
 )
+
+if TYPE_CHECKING:
+    # Type checkers only: the lazy names below still load at runtime through
+    # __getattr__. tests/test_lazy_export_types.py keeps this block in step
+    # with _M3_LAZY and the names __getattr__ resolves.
+    from cisternal import analysis as analysis
+    from cisternal import shadow as shadow
+    from cisternal.adapters.workspace_middleware import (
+        WorkspaceContextMiddleware as WorkspaceContextMiddleware,
+    )
+    from cisternal.assets.bundle import AssetBundle as AssetBundle
+    from cisternal.assets.source import registry_assets as registry_assets
+    from cisternal.assets.spec import AssetSpec as AssetSpec
+    from cisternal.export.base import Emitter as Emitter
+    from cisternal.export.claude import ClaudeEmitter as ClaudeEmitter
+    from cisternal.export.write import write_bundle as write_bundle
+    from cisternal.registration.wired import WiredRegistry as WiredRegistry
+    from cisternal.registration.wired import wire as wire
+    from cisternal.telemetry.codepath import codepath as codepath
+    from cisternal.telemetry.codepath import compute_arg_shape as compute_arg_shape
+    from cisternal.telemetry.codepath import emit_skill_opportunity as emit_skill_opportunity
+    from cisternal.telemetry.codepath import emit_tool_shape as emit_tool_shape
 
 # M3 (assets export) - lazily imported to avoid yaml/export overhead on startup
 _M3_LAZY: dict[str, tuple[str, str]] = {
