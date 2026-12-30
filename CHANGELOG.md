@@ -7,6 +7,12 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+### Fixed
+
+- **Plugin command failures always reach the terminal (debt 4107).** `plugin install`, `plugin update` and `plugin export` print a failure as `error: <message>` to stderr and still exit 1. The message used to go only to the `cisternal` logger, so a host that hides that logger showed nothing. The same failure is also logged at DEBUG, so it appears once on screen under default logging.
+- **`plugin update --dry-run` checks what is installed (debt 4661).** It runs the update's marketplace and install checks: a conflicting marketplace registration and an install that is not there are refused with the real update's error and exit 1. It then prints one `would update` line per out-of-date install with its scope and installed version, or the same "already up to date" line the real update prints. It does not run the bundle's hook scripts, so the real update can still refuse a bundle whose hooks fail their smoke check. It needs the `claude` (or `agy`) command to be available, because it lists installs first. It still writes nothing. `plugin install --dry-run` is unchanged.
+- **Lazily exported names have their types for type checkers (debt 4245).** `cisternal.wire`, `WiredRegistry`, `codepath`, `compute_arg_shape`, `emit_skill_opportunity`, `emit_tool_shape`, `write_bundle`, `AssetSpec`, `AssetBundle`, `registry_assets`, `Emitter`, `ClaudeEmitter`, `WorkspaceContextMiddleware`, `shadow` and `analysis` now resolve to their real types under `ty`. Before, a call such as `cisternal.codepath(...)` was reported as "not callable". Runtime loading is unchanged: `import cisternal` still loads no fastmcp, export, shadow or analysis module.
+
 ## 0.2.1 (2026-12-30)
 
 ### Changed

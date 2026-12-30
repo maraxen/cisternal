@@ -41,11 +41,14 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import cyclopts
 
 from cisternal.assets.bundle import AssetBundle, BundleMetadata, LoadReport
+
+if TYPE_CHECKING:
+    from cisternal.plugin.shared import InstalledPlugin
 
 _log = logging.getLogger("cisternal.plugin")
 
@@ -351,6 +354,57 @@ def _smoke_check_claude_bundle(bundle: AssetBundle) -> None:
         )
 
 
+@dataclass(frozen=True)
+class _ClaudePreflight:
+    marketplace_name: str
+    plugin_id: str
+    registered: bool
+    installs: list[InstalledPlugin]
+
+
+def _claude_preflight(
+    bundle: AssetBundle,
+    marketplace: Path,
+    *,
+    scope: str,
+    claude_bin: str,
+    require_installed: bool,
+) -> _ClaudePreflight:
+    """The read-only checks run before any Claude Code write.
+
+    Shared by ``claude_install`` and the update dry run, so both refuse the
+    same way. Only listing commands run; every refusal raises PluginError.
+    """
+    from cisternal.plugin.shared import installed_entries  # noqa: PLC0415
+
+    mkt_name = _target_marketplace_name(marketplace)
+    plugin_id = f"{bundle.metadata.name}@{mkt_name}"
+    registered = _marketplace_is_registered(marketplace, mkt_name, claude_bin=claude_bin)
+    entries = installed_entries(claude_bin)
+    if entries is None:
+        raise PluginError("could not list installed Claude Code plugins (see above)")
+    installs = [e for e in entries if e.id == plugin_id]
+    if not require_installed:
+        installs = [e for e in installs if e.scope == scope]
+    if require_installed and not installs:
+        raise PluginError(f"{plugin_id} is not installed; run `plugin install claude` first")
+    return _ClaudePreflight(mkt_name, plugin_id, registered, installs)
+
+
+def _claude_update_lines(bundle: AssetBundle, pre: _ClaudePreflight) -> list[str]:
+    """What `update` would print for the installs in *pre*, without writing anything."""
+    from cisternal.plugin.shared import versioned_claude_bundle  # noqa: PLC0415
+
+    target = versioned_claude_bundle(bundle)[0].metadata.version
+    stale = [e for e in pre.installs if e.version != target]
+    if not stale:
+        return [f"{pre.plugin_id} is already up to date ({target})"]
+    return [
+        f"would update {pre.plugin_id} (scope={e.scope}, installed {e.version} -> {target})"
+        for e in stale
+    ]
+
+
 def claude_install(
     bundle: AssetBundle,
     record: dict[str, Any],
@@ -375,21 +429,13 @@ def claude_install(
     """
     from cisternal.plugin.shared import (  # noqa: PLC0415
         handle_shadowed,
-        installed_entries,
         publish_bundle,
     )
 
-    mkt_name = _target_marketplace_name(marketplace)
-    plugin_id = f"{bundle.metadata.name}@{mkt_name}"
-    registered = _marketplace_is_registered(marketplace, mkt_name, claude_bin=claude_bin)
-    entries = installed_entries(claude_bin)
-    if entries is None:
-        raise PluginError("could not list installed Claude Code plugins (see above)")
-    installs = [e for e in entries if e.id == plugin_id]
-    if not require_installed:
-        installs = [e for e in installs if e.scope == scope]
-    if require_installed and not installs:
-        raise PluginError(f"{plugin_id} is not installed; run `plugin install claude` first")
+    pre = _claude_preflight(
+        bundle, marketplace, scope=scope, claude_bin=claude_bin, require_installed=require_installed
+    )
+    mkt_name, plugin_id, installs = pre.marketplace_name, pre.plugin_id, pre.installs
 
     if not _smoke_checked:
         _smoke_check_claude_bundle(bundle)
@@ -401,7 +447,7 @@ def claude_install(
     )
     print(f"published {result.name}@{result.version} -> {result.out}")
     handle_shadowed([result], prune=prune_shadowed)
-    if not registered:
+    if not pre.registered:
         _check(
             _cli([claude_bin, "plugin", "marketplace", "add", str(marketplace)]),
             f"claude plugin marketplace add {marketplace}",
@@ -457,6 +503,14 @@ def _antigravity_installed(agy_bin: str) -> set[str]:
         raise PluginError(f"could not parse `agy plugin list --json`: {exc}") from exc
 
 
+def _antigravity_check(name: str, *, agy_bin: str, require_installed: bool) -> None:
+    """Refuse `update` when *name* is not installed. Lists only; shared with the dry run."""
+    if require_installed and name not in _antigravity_installed(agy_bin):
+        raise PluginError(
+            f"{name} is not installed in Antigravity; run `plugin install antigravity` first"
+        )
+
+
 def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed: bool) -> None:
     """Install or update in Antigravity via ``agy plugin install <dir>``.
 
@@ -474,8 +528,7 @@ def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed:
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
     name = bundle.metadata.name
-    if require_installed and name not in _antigravity_installed(agy_bin):
-        raise PluginError(f"{name} is not installed in Antigravity; run `plugin install antigravity` first")
+    _antigravity_check(name, agy_bin=agy_bin, require_installed=require_installed)
     emitted = AntigravityEmitter().emit(bundle)
     problems = stage_and_smoke_check(emitted, "antigravity")
     if problems:
@@ -590,7 +643,10 @@ def _ensure_sessions_config(bundle: AssetBundle, *, dry_run: bool) -> None:
 
 
 def _fail(exc: Exception) -> NoReturn:
-    _log.error("cisternal.plugin: %s", exc)
+    # Printed, not logged: a host can hide the cisternal logger. The DEBUG
+    # record keeps the same failure in logs without a second copy on screen.
+    print(f"error: {exc}", file=sys.stderr)
+    _log.debug("cisternal.plugin: %s", exc)
     raise SystemExit(1) from exc
 
 
@@ -642,8 +698,14 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                     raise PluginError(f"{', '.join(claude_only)}: Claude Code only, not antigravity")
             bundle, source = load_bundle(spec, manifest=manifest)
             if dry_run:
-                _ensure_sessions_config(bundle, dry_run=True)
+                # Update checks run before anything is printed, so a refusal
+                # prints only the error. Install's dry run lists nothing. Hook
+                # smoke checks are left out: they would run the bundle's scripts.
                 if surface == "antigravity":
+                    _antigravity_check(
+                        bundle.metadata.name, agy_bin=agy_bin, require_installed=require_installed
+                    )
+                    _ensure_sessions_config(bundle, dry_run=True)
                     verb = "update" if require_installed else "install (or update)"
                     print(f"bundle: {source.describe()}")
                     print(f"would {verb} {spec.name} in Antigravity via `{agy_bin} plugin install`")
@@ -658,13 +720,29 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                     root, layer = marketplace_root_source(marketplace)
                     if root is None and layer != "unconfigured":
                         raise PluginError(f"plugin marketplace is {layer}")
-                    if root is None:  # resolve would generate the config; dry-run only says so
-                        root = Path(GENERATED_DEFAULT).expanduser()
+                    # Unconfigured: dry-run uses the generated root but never writes the config.
+                    generated = Path(GENERATED_DEFAULT).expanduser()
+                    update_lines: list[str] = []
+                    if require_installed:
+                        pre = _claude_preflight(
+                            bundle,
+                            root if root is not None else generated.resolve(),
+                            scope=scope,
+                            claude_bin=claude_bin,
+                            require_installed=True,
+                        )
+                        update_lines = _claude_update_lines(bundle, pre)
+                    _ensure_sessions_config(bundle, dry_run=True)
+                    if root is None:
+                        root = generated
                         print(f'would write {CONFIG_KEY} = "{GENERATED_DEFAULT}" to {user_config_path()}')
                     print(f"bundle: {source.describe()}")
                     print(f"would publish {bundle.metadata.name} into {root}/plugins/{spec.name}")
-                    verb = "update" if require_installed else "install (or update)"
-                    print(f"would {verb} {spec.name}@<marketplace> in Claude Code (scope={scope})")
+                    if require_installed:
+                        for line in update_lines:
+                            print(line)
+                    else:
+                        print(f"would install (or update) {spec.name}@<marketplace> in Claude Code (scope={scope})")
             elif surface == "antigravity":
                 antigravity_install(bundle, agy_bin=agy_bin, require_installed=require_installed)
                 _ensure_sessions_config(bundle, dry_run=False)

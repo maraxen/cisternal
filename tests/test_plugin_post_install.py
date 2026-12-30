@@ -351,7 +351,7 @@ def test_failed_install_or_update_never_calls_post_install(
 
 
 def test_post_install_plugin_error_exits_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from cisternal.plugin import PluginError, PluginSpec, plugin_app
 
@@ -369,4 +369,27 @@ def test_post_install_plugin_error_exits_cleanly(
         ["install", "claude", "--marketplace", str(tmp_path / "mkt"), "--claude-bin", str(claude)],
         exit_code=1,
     )
-    assert "hook wiring failed" in caplog.text
+    assert "hook wiring failed" in capsys.readouterr().err
+
+
+def test_refused_update_dry_run_never_calls_post_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cisternal.plugin import PluginSpec, plugin_app
+
+    _install_wheel_pkg(tmp_path, "fx_dry_refuse", monkeypatch)
+    calls: list[PostInstallContext] = []
+    spec = PluginSpec(
+        name=PLUGIN,
+        package="fx_dry_refuse",
+        version="1.0.0",
+        post_install=calls.append,
+    )
+    claude = _fake_claude(tmp_path)  # nothing installed: the dry run must refuse
+    _run(
+        plugin_app(spec),
+        ["update", "claude", "--dry-run", "--marketplace", str(tmp_path / "mkt"),
+         "--claude-bin", str(claude)],
+        exit_code=1,
+    )
+    assert calls == []
