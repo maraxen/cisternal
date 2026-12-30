@@ -302,7 +302,9 @@ def _ruling_for(item: RulingItem) -> dict[str, Any]:
     if kind == "ack":
         return doquet.v2.rulings.ack(
             _optional_list(answer.get("actions")),
-            **_present_fields(answer, (*display, "note_required_for")),
+            **_present_fields(
+                answer, (*display, "note_required_for", "fields_required_for")
+            ),
             feedback_kind=_flag(item, "feedback_kind"),
             batch_kind=_flag(item, "batch_kind"),
             needs_quote=_flag(item, "needs_quote"),
@@ -312,7 +314,9 @@ def _ruling_for(item: RulingItem) -> dict[str, Any]:
     if kind == "approve":
         ruling = doquet.v2.rulings.approve(
             _optional_list(answer.get("actions")),
-            **_present_fields(answer, (*display, "note_required_for")),
+            **_present_fields(
+                answer, (*display, "note_required_for", "fields_required_for")
+            ),
             candidates=_optional_list(answer.get("candidates")),
             allow_dismiss=answer.get("allow_dismiss"),
         )

@@ -235,17 +235,106 @@ def test_sheet_only_svg_is_in_sheet_not_page():
 
 def test_probe_items_show_no_marker_and_no_feature_label(packet):
     # _tags(2) is a probe item with feature "tone"; the owner must not see that.
+    # The check covers the embedded packet JSON as well as the visible markup.
     # The page's probe-hiding is covered in test_ruling_doquet.py (the doquet
     # shell bundle contains the word "probe" in its own code).
-    for mode in ("sheet",):
-        html = render(packet, mode)
-        visible = re.sub(
-            r'<script type="application/json" id="packet">.*?</script>', "", html, flags=re.S
-        )
-        assert "Known-answer" not in html
-        assert "is_probe" not in visible
-        assert "probe" not in visible.lower()
-        assert "item.feature" not in visible
+    html = render(packet, "sheet")
+    assert "Known-answer" not in html
+    assert "is_probe" not in html
+    assert "probe" not in html.lower()
+    assert "item.feature" not in html
+
+
+def _blind_packet():
+    """A probe, a finding and a sheet-only item, each with a distinctive subject key."""
+    common = {"positive": "yes", "negative": "no"}
+    probe = RulingItem(
+        item_id="zprobe|probekey77",
+        feature="zprobe",
+        subject_key="probekey77",
+        is_probe=True,
+        inputs_sha256="4" * 64,
+        answer={"kind": "binary", **common},
+        show={"text": "probe sentence", "context": None, "surface": None, "image_svg": None},
+        adapter="fake",
+        card=CARD,
+    )
+    finding = RulingItem(
+        item_id="zfind|findkey88",
+        feature="zfind",
+        subject_key="findkey88",
+        is_probe=False,
+        inputs_sha256="5" * 64,
+        answer={"kind": "binary", **common},
+        show={"text": "finding sentence", "context": None, "surface": None, "image_svg": None},
+        adapter="fake",
+        card=CARD,
+    )
+    sheet = RulingItem(
+        item_id="zfind|sheetkey99",
+        feature="zfind",
+        subject_key="sheetkey99",
+        is_probe=False,
+        inputs_sha256="6" * 64,
+        answer={"kind": "binary", **common},
+        show={"text": "sheet sentence", "context": None, "surface": None,
+              "image_svg": "<svg><not-closed"},
+        adapter="fake",
+        card=CARD,
+    )
+    return build_packet([probe, finding, sheet], ORIGIN)
+
+
+def _sheet_payload(packet) -> dict:
+    return json.loads(_packet_block(render(packet, "sheet")))
+
+
+def test_sheet_payload_entries_carry_only_id_show_and_answer():
+    packet = _blind_packet()
+    payload = _sheet_payload(packet)
+
+    assert set(payload) == {"packet_id", "items", "sheet_items", "sheet_only"}
+    assert packet.sheet_only == ["zfind|sheetkey99"]
+    for entry in payload["items"] + payload["sheet_items"]:
+        assert set(entry) == {"item_id", "show", "answer"}
+
+
+def test_sheet_payload_uses_client_ids_for_every_item():
+    packet = _blind_packet()
+    payload = _sheet_payload(packet)
+    pid = packet.packet_id
+
+    assert [e["item_id"] for e in payload["items"]] == [
+        client_id_for(pid, it.item_id) for it in packet.items
+    ]
+    assert [e["item_id"] for e in payload["sheet_items"]] == [
+        client_id_for(pid, it.item_id) for it in packet.sheet_items
+    ]
+    assert payload["sheet_only"] == [client_id_for(pid, rid) for rid in packet.sheet_only]
+
+
+def test_sheet_html_has_no_real_id_subject_key_feature_or_flag():
+    packet = _blind_packet()
+    html = render(packet, "sheet")
+
+    for item in [*packet.items, *packet.sheet_items]:
+        assert item.item_id not in html
+        assert item.subject_key not in html
+        assert item.feature not in html
+    assert "is_probe" not in html
+    assert "subject_key" not in html
+    assert "test-host" not in html  # origin is not shipped to the sheet
+    assert "/tmp/store" not in html
+    assert "sess-1" not in html
+
+
+def test_packet_file_still_carries_real_ids_and_flags():
+    packet = _blind_packet()
+    text = packet.to_json()
+
+    assert '"is_probe": true' in text
+    assert '"item_id": "zprobe|probekey77"' in text
+    assert '"subject_key": "probekey77"' in text
 
 
 def test_unknown_mode_is_refused(packet):

@@ -8,13 +8,35 @@ through the `cisternal.ruling_adapters` entry-point group.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from cisternal.shadow.ruling.packet import RulingItem, RulingPacket
 
 ADAPTER_GROUP = "cisternal.ruling_adapters"
+
+_OLDEST = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def parse_ruled_at(raw: Any) -> datetime:
+    """Parse a `ruled_at` value as an aware instant.
+
+    Missing, non-string or unreadable values count as the oldest instant, so
+    they never beat a readable one. A value without a zone is taken as UTC.
+    Used for page rulings and for stored owner labels alike.
+    """
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        return _OLDEST
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return _OLDEST
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 @dataclass
@@ -49,6 +71,10 @@ class ImportReport:
     still_open: list[str] = field(default_factory=list)
     # Item ids whose earlier accepted ruling was replaced by a later one.
     superseded: list[str] = field(default_factory=list)
+    # Item ids where a newer ruling would have changed a stored owner answer.
+    # The stored answer is kept and nothing is written. Settled by a higher
+    # version: re-rule on the page, or raise doc_version in the sheet's labels.json.
+    conflicts: list[str] = field(default_factory=list)
 
 
 @runtime_checkable

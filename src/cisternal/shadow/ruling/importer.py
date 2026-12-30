@@ -12,12 +12,18 @@ import socket
 import time
 import uuid
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from cisternal.shadow.resolution import ResolutionError, resolve_log_dir
-from cisternal.shadow.ruling.adapters import ImportReport, OwnerRuling, RulingAdapter, load_adapter
+from cisternal.shadow.ruling.adapters import (
+    ImportReport,
+    OwnerRuling,
+    RulingAdapter,
+    load_adapter,
+    parse_ruled_at,
+)
 from cisternal.shadow.ruling.doquet_v2 import resolve_client_ids
 from cisternal.shadow.ruling.packet import RulingPacket
 from cisternal.shadow.ruling.records_adapter import (
@@ -65,6 +71,7 @@ def _merge_into(report: ImportReport, sub: ImportReport) -> None:
     report.refused.update(sub.refused)
     report.not_written.extend(sub.not_written)
     report.superseded.extend(sub.superseded)
+    report.conflicts.extend(sub.conflicts)
 
 
 def _is_owner_skip(ruling: OwnerRuling) -> bool:
@@ -72,21 +79,9 @@ def _is_owner_skip(ruling: OwnerRuling) -> bool:
     return isinstance(ruling.answer, dict) and ruling.answer.get("skipped") is True
 
 
-_OLDEST = datetime.min.replace(tzinfo=timezone.utc)
-
-
 def _ruled_instant(ruling: OwnerRuling) -> datetime:
     """Parse `ruled_at` as a time. Missing or unreadable values count as oldest."""
-    raw = ruling.ruled_at.strip() if isinstance(ruling.ruled_at, str) else ""
-    if not raw:
-        return _OLDEST
-    try:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return _OLDEST
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed
+    return parse_ruled_at(ruling.ruled_at)
 
 
 def _ruling_rank(ruling: OwnerRuling) -> tuple[datetime, int]:
