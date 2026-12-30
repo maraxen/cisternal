@@ -17,8 +17,10 @@ from typing import Annotated, Any, Literal
 import cyclopts
 import doquet
 
-from cisternal.shadow.mode_state import GateCheckError, check_mode_state
-from cisternal.shadow.resolution import ResolutionError, resolve_log_dir
+from cisternal.shadow.events import write_override_record
+from cisternal.shadow.health import HealthResult, health_mode_state
+from cisternal.shadow.mode_state import GateCheckError, check_mode_state, records_for
+from cisternal.shadow.resolution import ResolutionError, find_repo_root, resolve_log_dir
 from cisternal.shadow.ruling.adapters import load_adapter
 from cisternal.shadow.ruling.doquet_v2 import SCHEMA_V2, client_id_for
 from cisternal.shadow.ruling.importer import ImportUsageError, import_labels, report_dict
@@ -34,7 +36,7 @@ from cisternal.shadow.scoring import ScoringRefusalError, score_feature
 
 shadow_app = cyclopts.App(
     name="shadow",
-    help="Shadow-development lifecycle commands (score, check, packet).",
+    help="Shadow-development lifecycle commands (score, check, health, override, packet).",
     version_flags=[],
 )
 
@@ -152,6 +154,11 @@ def shadow_score(
     print(f"  Verdicts Total:      {result.verdicts_total} (Unlabelled: {result.unlabelled_verdicts})")
     print(f"  Labels Total:        {result.labels_total} (Invalid Records: {result.invalid_records}, Malformed Lines: {result.malformed_lines})")
     print(f"  Confusion Matrix:    TP={result.tp}, FP={result.fp}, TN={result.tn}, FN={result.fn}")
+    if result.coverage is not None:
+        cov_str = f"{result.coverage:.4f} ({result.abstentions_total} abstained subjects)"
+    else:
+        cov_str = "not recorded"
+    print(f"  Coverage:    {cov_str}")
     print(f"  Base Rate:           {result.base_rate:.4f}")
     print(f"  Precision:           {prec_str}")
     print(f"  Recall:              {rec_str}")
@@ -256,8 +263,200 @@ def shadow_check(
     print(f"    FP Rate:   {m.get('fp_rate')}")
     print(f"    Isolation Violations: {m.get('isolation_violations')}")
     print(f"    Invalid Records: {m.get('invalid_records')} | Malformed Lines: {m.get('malformed_lines')}")
+    coverage = m.get("coverage")
+    coverage_str = f"{coverage}" if coverage is not None else "not recorded"
+    print(f"    Coverage: {coverage_str} | Abstentions: {m.get('abstentions_total')}")
+    dropped = m.get("verdicts_dropped_by_version") or {}
+    if dropped:
+        print(f"    Verdicts dropped by version: {dropped}")
 
     raise SystemExit(result.exit_code)
+
+
+def _shown(value: float | None, interval: list[float] | None = None, missing: str = "n/a") -> str:
+    if value is None:
+        return missing
+    return f"{value} [{interval[0]} .. {interval[1]}]" if interval else str(value)
+
+
+def _health_text(result: HealthResult, confidence: float) -> list[str]:
+    """Lines of the human-readable health report (spec 4.4)."""
+    status = {
+        0: "OK",
+        1: "DEMOTION RULE FIRED",
+        2: "NOT CHECKED",
+        3: "CONFIG ERROR",
+    }[result.exit_code]
+    lines = [f"Feature: {result.feature} (Stage: {result.current_stage})"]
+    lines.append(f"  Health: {status} (Exit Code: {result.exit_code})" + (f" [{result.reason}]" if result.reason else ""))
+    if result.config_errors:
+        lines.append("  Config errors:")
+        lines.extend(f"    - {e}" for e in result.config_errors)
+    if result.fired:
+        lines.append("  Fired rules:")
+        lines.extend(f"    - {r}" for r in result.fired)
+    else:
+        lines.append("  Fired rules: none")
+    if result.not_evaluated:
+        lines.append("  Not evaluated (too little data; never shown as passed):")
+        lines.extend(f"    - {n}" for n in result.not_evaluated)
+    m = result.metrics
+    if not m:
+        return lines
+    since = m.get("window_since") or "none (all records)"
+    lines.append(f"  Window since: {since} | Proven version: {m.get('proven_version')}")
+    lines.append(
+        f"  Counted: verdicts {m.get('verdicts')} | abstentions {m.get('abstentions')} | "
+        f"overrides {m.get('overrides')} | restores {m.get('restores')} | labels made since {m.get('labels_new')}"
+    )
+    lines.append(f"  Confusion (new labels): TP={m.get('tp')}, FP={m.get('fp')}, TN={m.get('tn')}, FN={m.get('fn')}")
+    prec_ci = m.get("precision_ci")
+    fpr_ci = m.get("fp_rate_ci")
+    prec = f"{m['precision']} [{confidence*100:.0f}% CI: {prec_ci[0]} .. {prec_ci[1]}]" if prec_ci else "n/a"
+    fpr = f"{m['fp_rate']} [CI: {fpr_ci[0]} .. {fpr_ci[1]}]" if fpr_ci else "n/a"
+    cov = m.get("coverage")
+    cov_str = str(cov) if cov is not None else "not recorded"
+    lines.append(f"  Precision: {prec} | FP rate: {fpr} | Coverage: {cov_str}")
+    lines.append(f"  Verdicts by version: {m.get('verdicts_by_version')}")
+    if m.get("overrides_ever_recorded"):
+        lines.append("  Overrides ever recorded for this feature: yes")
+    else:
+        lines.append("  Overrides ever recorded for this feature: no (zero overrides here means none recorded, not healthy)")
+    strata = m.get("strata") or {}
+    if strata:
+        lines.append("  Strata (shown only, never block or demote):")
+        for value, figs in strata.items():
+            lines.append(
+                f"    {value}: verdicts {figs['verdicts']}, abstentions {figs['abstentions']}, "
+                f"TP={figs['tp']}, FP={figs['fp']}, TN={figs['tn']}, FN={figs['fn']}, "
+                f"precision {_shown(figs['precision'], figs['precision_ci'])}, "
+                f"FP rate {_shown(figs['fp_rate'], figs['fp_rate_ci'])}, "
+                f"coverage {_shown(figs['coverage'], missing='not recorded')}"
+            )
+    lines.append(
+        "  Note: labels made after promotion are biased (people see the verdict before they label, and "
+        "mostly label the cases they dispute). Read the rates with that in mind; blind ruling packets are the better source."
+    )
+    return lines
+
+
+@shadow_app.command(name="health")
+def shadow_health(
+    feature_or_path: str,
+    *,
+    records_dir: Annotated[
+        Path | None,
+        cyclopts.Parameter(name=["--records-dir"], help="Directory containing events.*.jsonl files."),
+    ] = None,
+    verdicts_file: Annotated[
+        Path | None,
+        cyclopts.Parameter(name=["--verdicts-file"], help="Specific verdicts JSONL file override."),
+    ] = None,
+    labels_file: Annotated[
+        Path | None,
+        cyclopts.Parameter(name=["--labels-file"], help="Specific labels JSONL file override."),
+    ] = None,
+    mode_state_dir: Annotated[
+        Path | None,
+        cyclopts.Parameter(name=["--mode-state-dir"], help="Directory containing mode-state TOML files."),
+    ] = None,
+    confidence: Annotated[
+        float,
+        cyclopts.Parameter(name=["--confidence"], help="Confidence level for Wilson intervals (default: 0.95)."),
+    ] = 0.95,
+    json_output: Annotated[
+        bool,
+        cyclopts.Parameter(name=["--json"], help="Emit machine-readable JSON report."),
+    ] = False,
+) -> None:
+    """Check whether a promoted shadow feature should go back down (read-only)."""
+    if confidence <= 0.0 or confidence >= 1.0:
+        print(f"Error: confidence must be strictly between 0.0 and 1.0, got {confidence}", file=sys.stderr)
+        raise SystemExit(2)
+
+    try:
+        result = health_mode_state(
+            feature_or_path=feature_or_path,
+            records_dir=records_dir,
+            verdicts_file=verdicts_file,
+            labels_file=labels_file,
+            mode_state_dir=mode_state_dir,
+            confidence=confidence,
+        )
+    except (GateCheckError, ResolutionError) as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(exc.exit_code) from exc
+    except (TypeError, ValueError) as exc:
+        print(f"Mode-state configuration error: {exc}", file=sys.stderr)
+        raise SystemExit(3) from exc
+
+    if result.log_dir_provenance:
+        print(result.log_dir_provenance, file=sys.stderr)
+
+    if json_output:
+        print(json.dumps(result.to_dict(), indent=2))
+        raise SystemExit(result.exit_code)
+
+    print("\n".join(_health_text(result, confidence)))
+    raise SystemExit(result.exit_code)
+
+
+@shadow_app.command(name="override")
+def shadow_override(
+    feature: str,
+    subject_key: str,
+    *,
+    kind: Annotated[
+        str,
+        cyclopts.Parameter(name=["--kind"], help="override (a person rejected the outcome) or restore (an applied action was undone)."),
+    ],
+    reason: Annotated[
+        str,
+        cyclopts.Parameter(name=["--reason"], help="Why the outcome was rejected or undone."),
+    ],
+    actor: Annotated[
+        str,
+        cyclopts.Parameter(name=["--actor"], help="Who made the decision."),
+    ],
+    feature_version: Annotated[
+        str | None,
+        cyclopts.Parameter(name=["--feature-version"], help="Feature version the outcome came from, if known."),
+    ] = None,
+    records_dir: Annotated[
+        Path | None,
+        cyclopts.Parameter(name=["--records-dir"], help="Directory to write the record into."),
+    ] = None,
+) -> None:
+    """Record that a person overrode, or restored, an outcome of a shadow feature."""
+    try:
+        effective, provenance = records_for(records_dir, root=find_repo_root())
+    except ResolutionError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(exc.exit_code) from exc
+    if effective is None:
+        print("Not written: no records directory.", file=sys.stderr)
+        raise SystemExit(1)
+    if provenance:
+        print(provenance, file=sys.stderr)
+
+    written = write_override_record(
+        feature,
+        subject_key,
+        kind=kind,
+        reason=reason,
+        actor=actor,
+        records_dir=effective,
+        feature_version=feature_version,
+    )
+    if not written:
+        print(
+            f"Not written: shadow.override for {feature} {subject_key} ({kind}) was not recorded in {effective}. "
+            "A CISTERNAL_LOG_LEVEL above INFO also drops it.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    print(json.dumps({"written": True, "feature": feature, "subject_key": subject_key, "kind": kind,
+                      "records_dir": str(effective)}, indent=2))
 
 
 @shadow_app.command(name="packet")

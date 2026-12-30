@@ -16,6 +16,7 @@ The telemetry join is shared with `shadow score` (cisternal.shadow.scoring).
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import hashlib
 import importlib
 import importlib.util
@@ -34,6 +35,7 @@ from cisternal.shadow.scoring import (
     KNOWN_LABEL_SOURCES,
     collect_records,
     confusion,
+    coverage_of,
     gather_files,
     summarize,
 )
@@ -45,9 +47,9 @@ DEFAULT_ALLOWED_LABEL_SOURCES: tuple[str, ...] = ("frozen_gold", "owner_confirme
 # Per-table allowed keys (spec §3.3.1). Any other table or key is a configuration error.
 ALLOWED_KEYS: dict[str, frozenset[str]] = {
     "feature": frozenset({"name", "description", "version"}),
-    "ladder": frozenset({"current_stage"}),
+    "ladder": frozenset({"current_stage", "stage_since", "proven_version"}),
     "shadow": frozenset({"traffic_fraction", "writes_isolated", "writes_isolated_enforced_by"}),
-    "scoring": frozenset({"positive_label"}),
+    "scoring": frozenset({"positive_label", "records_abstentions", "stratum_field"}),
     "promotion": frozenset({
         "target_stage",
         "min_verdicts",
@@ -61,8 +63,23 @@ ALLOWED_KEYS: dict[str, frozenset[str]] = {
         "isolation_violations_max",
         "threshold_basis",
         "feature_version",
+        "min_coverage",
+    }),
+    # Demotion limits (spec 261230 §4.2). Only names, types and ranges are checked at load;
+    # the rest is checked by `shadow health`, so a mistake here never switches a feature off.
+    "demotion": frozenset({
+        "fallback_stage",
+        "restores",
+        "overrides",
+        "min_labels",
+        "min_precision",
+        "max_fp_rate",
+        "min_coverage",
+        "threshold_basis",
     }),
 }
+DEMOTION_LIMIT_KEYS: tuple[str, ...] = ("restores", "overrides", "min_precision", "max_fp_rate", "min_coverage")
+DEMOTION_RATE_KEYS: tuple[str, ...] = ("min_precision", "max_fp_rate")
 _COUNT_KEYS = ("min_verdicts", "min_labels", "isolation_violations_max")
 _RATE_KEYS = (
     "min_precision",
@@ -70,6 +87,7 @@ _RATE_KEYS = (
     "min_recall",
     "min_recall_lower_bound",
     "max_fp_rate",
+    "min_coverage",
 )
 
 
@@ -159,6 +177,12 @@ def _validate_mode_data(data: dict[str, Any], where: str) -> None:
         pl = data["scoring"].get("positive_label", True)
         if not isinstance(pl, (bool, int, float, str)):
             raise fail("[scoring] positive_label must be a bool, number or string")
+        if "records_abstentions" in data["scoring"] and not isinstance(data["scoring"]["records_abstentions"], bool):
+            raise fail("[scoring] records_abstentions must be a boolean")
+        if "stratum_field" in data["scoring"]:
+            sf = data["scoring"]["stratum_field"]
+            if not isinstance(sf, str) or not sf.strip():
+                raise fail("[scoring] stratum_field must be a non-empty string")
 
     promo = data["promotion"]
     if promo.get("target_stage") not in VALID_STAGES:
@@ -182,6 +206,32 @@ def _validate_mode_data(data: dict[str, Any], where: str) -> None:
     for key in ("threshold_basis", "feature_version"):
         if key in promo and not isinstance(promo[key], str):
             raise fail(f"[promotion] {key} must be a string")
+
+    if "stage_since" in ladder and not isinstance(ladder["stage_since"], (str, dt.datetime)):
+        raise fail("[ladder] stage_since must be a date and time")
+    if "proven_version" in ladder:
+        pv = ladder["proven_version"]
+        if not isinstance(pv, str) or not pv.strip():
+            raise fail("[ladder] proven_version must be a non-empty string")
+
+    if "demotion" in data:
+        _validate_demotion(data["demotion"], fail)
+
+
+def _validate_demotion(dem: dict[str, Any], fail: Callable[[str], GateCheckError]) -> None:
+    """Names, types and ranges of [demotion] (spec 261230 §4.2). Health checks the rest."""
+    if "fallback_stage" in dem and dem["fallback_stage"] not in VALID_STAGES:
+        raise fail(f"[demotion] fallback_stage must be one of {VALID_STAGES}")
+    for key in ("restores", "overrides"):
+        if key in dem and (not _is_count(dem[key]) or dem[key] < 1):
+            raise fail(f"[demotion] {key} must be an integer of 1 or more")
+    if "min_labels" in dem and not _is_count(dem["min_labels"]):
+        raise fail("[demotion] min_labels must be a non-negative integer")
+    for key in DEMOTION_RATE_KEYS + ("min_coverage",):
+        if key in dem and (not _is_number(dem[key]) or not 0.0 <= dem[key] <= 1.0):
+            raise fail(f"[demotion] {key} must be a number in [0, 1]")
+    if "threshold_basis" in dem and not isinstance(dem["threshold_basis"], str):
+        raise fail("[demotion] threshold_basis must be a string")
 
 
 def load_mode_state(path: Path | str) -> dict[str, Any]:
@@ -309,28 +359,36 @@ def evaluate_gate(
     )
     verdicts = coll.verdicts
     labels = coll.labels
+    abstained_count = len(coll.abstained)
+    records_abstentions = scoring_cfg.get("records_abstentions") is True
+    coverage = coverage_of(len(verdicts), abstained_count) if records_abstentions else None
+    # Abstentions with no verdict at all are a result (exit 1), not a refusal, with or
+    # without labels: the feature was asked and said nothing usable.
+    all_abstained = not verdicts and abstained_count > 0
 
     # Refusal on empty telemetry. The label refusal looks at ANY-source label presence;
     # disallowed-only labels are blocked below (insufficient_labels), not refused.
-    if not verdicts and coll.label_records == 0:
+    if not verdicts and coll.label_records == 0 and not all_abstained:
         loc = records_dir or verdicts_file or labels_file
         raise GateCheckError(
             f"REFUSAL: 0 verdicts and 0 labels found for feature '{feature}' in {loc}",
             exit_code=2,
         )
-    if not verdicts:
+    if not verdicts and not all_abstained:
         loc = records_dir or verdicts_file
         raise GateCheckError(
             f"REFUSAL: feature '{feature}' has 0 matching verdicts in {loc}. Gate check requires at least 1 verdict record.",
             exit_code=2,
         )
-    if coll.label_records == 0:
+    if coll.label_records == 0 and not all_abstained:
         raise GateCheckError(
             f"REFUSAL: feature '{feature}' has 0 matching labels. Gate check requires at least 1 labeled subject.",
             exit_code=2,
         )
 
     blocking_reasons: list[str] = []
+    if all_abstained:
+        blocking_reasons.append("all_abstained")
 
     # Check threshold_basis per spec §3.3.1 and REV2-07
     threshold_basis = promotion.get("threshold_basis")
@@ -385,6 +443,14 @@ def evaluate_gate(
     min_labels = promotion.get("min_labels")
     if min_labels is not None and labels_total < min_labels:
         blocking_reasons.append(f"insufficient_labels:{labels_total}/{min_labels}")
+
+    # Coverage floor (spec 4.3): without records_abstentions coverage is not recorded.
+    min_cov = promotion.get("min_coverage")
+    if min_cov is not None:
+        if coverage is None:
+            blocking_reasons.append("coverage_not_recorded")
+        elif coverage < min_cov:
+            blocking_reasons.append(f"coverage_deficit:{coverage:.2f}/{min_cov:.2f}")
 
     # 3. Shared join and confusion metrics
     conf = confusion(verdicts, labels, positive_label)
@@ -466,6 +532,9 @@ def evaluate_gate(
         "isolation_violations": isolation_violations_count,
         "invalid_records": conf.invalid_records + coll.unjoinable,
         "malformed_lines": coll.malformed_lines,
+        "abstentions_total": abstained_count,
+        "coverage": round(coverage, 4) if coverage is not None else None,
+        "verdicts_dropped_by_version": dict(sorted(coll.dropped_by_version.items())),
     }
 
     return CheckResult(
@@ -479,6 +548,43 @@ def evaluate_gate(
     )
 
 
+def toml_path_for(
+    feature_or_path: str | Path,
+    *,
+    root: Path | None,
+    mode_state_dir: Path | None = None,
+) -> Path:
+    """The mode-state TOML for a feature name or a path (5-layer mode_state_dir resolution)."""
+    raw = str(feature_or_path)
+    if Path(raw).is_file() or raw.endswith(".toml"):
+        return Path(raw).resolve()
+    res = resolve_mode_state_dir(cli_arg=mode_state_dir, repo_root=root)
+    candidate = res.path / f"{raw}.toml"
+    if not candidate.is_file():
+        raise GateCheckError(
+            f"Mode-state TOML not found for feature '{raw}' in {res.path}",
+            exit_code=3,
+        )
+    return candidate
+
+
+def records_for(
+    records_dir: Path | None,
+    *,
+    verdicts_file: Path | None = None,
+    labels_file: Path | None = None,
+    root: Path | None,
+) -> tuple[Path | None, str | None]:
+    """The telemetry directory a command reads, and how it was chosen (for stderr)."""
+    if records_dir is None and verdicts_file is None and labels_file is None:
+        res_log = resolve_log_dir(cli_arg=None, repo_root=root)
+        return res_log.path, res_log.provenance
+    if records_dir is not None:
+        effective = Path(records_dir).resolve()
+        return effective, f"resolved log_dir from CLI argument ({effective})"
+    return None, None
+
+
 def check_mode_state(
     feature_or_path: str | Path,
     *,
@@ -490,36 +596,12 @@ def check_mode_state(
     confidence: float = 0.95,
 ) -> CheckResult:
     """Resolve paths, parse mode-state, and evaluate promotion gates."""
-    raw = str(feature_or_path)
     root = repo_root or find_repo_root()
-
-    # Determine TOML file path
-    if Path(raw).is_file() or raw.endswith(".toml"):
-        toml_path = Path(raw).resolve()
-    else:
-        # Resolve mode_state_dir via 5-layer hierarchy
-        res = resolve_mode_state_dir(cli_arg=mode_state_dir, repo_root=root)
-        candidate = res.path / f"{raw}.toml"
-        if not candidate.is_file():
-            raise GateCheckError(
-                f"Mode-state TOML not found for feature '{raw}' in {res.path}",
-                exit_code=3,
-            )
-        toml_path = candidate
-
+    toml_path = toml_path_for(feature_or_path, root=root, mode_state_dir=mode_state_dir)
     mode_data = load_mode_state(toml_path)
-
-    # Resolve log_dir via 5-layer hierarchy if records_dir and overrides not explicitly passed
-    provenance: str | None = None
-    if records_dir is None and verdicts_file is None and labels_file is None:
-        res_log = resolve_log_dir(cli_arg=None, repo_root=root)
-        effective_records_dir = res_log.path
-        provenance = res_log.provenance
-    elif records_dir is not None:
-        effective_records_dir = Path(records_dir).resolve()
-        provenance = f"resolved log_dir from CLI argument ({effective_records_dir})"
-    else:
-        effective_records_dir = None
+    effective_records_dir, provenance = records_for(
+        records_dir, verdicts_file=verdicts_file, labels_file=labels_file, root=root
+    )
 
     result = evaluate_gate(
         mode_data,

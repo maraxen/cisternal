@@ -1,0 +1,24 @@
+# Invented mode file: one combination of settings that existed before spec 261230.
+[feature]
+name = "compat_pinned_default_sources"
+description = "Compatibility fixture"
+version = "1"
+
+[ladder]
+current_stage = "advisory"
+
+[shadow]
+writes_isolated = true
+writes_isolated_enforced_by = "tests/test_compat_pinned_default_sources.py::test_isolated"
+
+[promotion]
+target_stage = "advisory"
+min_verdicts = 8
+min_labels = 6
+isolation_violations_max = 0
+threshold_basis = "invented for this fixture"
+min_precision = 0.7
+min_precision_lower_bound = 0.4
+min_recall = 0.7
+max_fp_rate = 0.2
+feature_version = "3"

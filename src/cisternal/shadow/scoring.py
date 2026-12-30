@@ -60,10 +60,20 @@ class ScoringResult:
     fp_rate: float | None
     precision_exceeds_base_rate: bool | None
     confidence: float
+    abstentions_total: int = 0
+    # Verdict subjects / (verdict + abstained subjects). None when there are no abstentions:
+    # coverage is then "not recorded", never 100%.
+    coverage: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert metrics to dictionary suitable for JSON serialization."""
         return dataclasses.asdict(self)
+
+
+def coverage_of(n_verdicts: int, n_abstained: int) -> float | None:
+    """Share of decided subjects that got a verdict; None when no subject was decided."""
+    total = n_verdicts + n_abstained
+    return n_verdicts / total if total > 0 else None
 
 
 def _normal_quantile(p: float) -> float:
@@ -239,28 +249,54 @@ KNOWN_LABEL_SOURCES: tuple[str, ...] = tuple(PROVENANCE_RANKS)
 VERDICT_NAME = "shadow.verdict"
 LABEL_NAME = "shadow.label"
 ISOLATION_NAME = "shadow.isolation"
+ABSTAIN_NAME = "shadow.abstain"
+OVERRIDE_NAME = "shadow.override"
+OVERRIDE_KINDS: tuple[str, ...] = ("override", "restore")
+
+
+def _version_key(raw: Any) -> str:
+    """Version as a count key: its string form, or '(none)' when the record has none."""
+    return "(none)" if raw is None else str(raw)
 
 
 @dataclass
 class Collected:
     """Output of the single shared scan over telemetry files for one feature.
 
-    verdicts: subject_key -> (ts, raw_verdict); latest ts wins (ties: later read wins).
+    verdicts: subject_key -> (ts, raw_verdict) for subjects whose latest decision is a
+        verdict. A decision is a verdict or an abstention; the latest ts wins (ties: later
+        read wins). Only records inside the optional time window and version filter count.
+    abstained: subject_key -> ts for subjects whose latest decision is an abstention.
+    strata: subject_key -> stratum value of its latest decision (only when a stratum field
+        is requested).
     labels: subject_key -> (provenance_rank, ts, raw_label, source); only allowed sources
         are considered, selected by provenance then ts (ties: later read wins).
+    label_ruled_at: subject_key -> the selected label's `ruled_at` field, or None.
     label_records: count of label records for the feature from ANY source (refusal basis).
     labels_file_sources: every label_source seen in the explicit labels file, pre-filter.
     isolation_events: fields dicts of shadow.isolation records for the feature.
+    overrides: (ts, kind, subject_key) for every shadow.override record of the feature,
+        whatever its version and time.
+    verdict_versions: verdict record count per version, before any filter.
+    dropped_by_version: verdict records removed by the version filter, per version.
+    newest_decision: (ts, version key) of the newest verdict or abstention record, before any filter.
     malformed_lines: lines that are not JSON objects (counted, never fatal).
     unjoinable: records for the feature that cannot be joined (ambiguous nameless
         verdict+label record, or non-string subject_key); counted as invalid.
     """
 
     verdicts: dict[str, tuple[float, Any]] = field(default_factory=dict)
+    abstained: dict[str, float] = field(default_factory=dict)
+    strata: dict[str, str] = field(default_factory=dict)
     labels: dict[str, tuple[int, float, Any, str]] = field(default_factory=dict)
+    label_ruled_at: dict[str, Any] = field(default_factory=dict)
     label_records: int = 0
     labels_file_sources: set[str] = field(default_factory=set)
     isolation_events: list[dict[str, Any]] = field(default_factory=list)
+    overrides: list[tuple[float, str, str]] = field(default_factory=list)
+    verdict_versions: dict[str, int] = field(default_factory=dict)
+    dropped_by_version: dict[str, int] = field(default_factory=dict)
+    newest_decision: tuple[float, str] | None = None
     malformed_lines: int = 0
     unjoinable: int = 0
 
@@ -336,15 +372,25 @@ def collect_records(
     labels_file: Path | str | None = None,
     allowed_label_sources: set[str] | frozenset[str] | None = None,
     feature_version: str | None = None,
+    since: float | None = None,
+    stratum_field: str | None = None,
 ) -> Collected:
-    """Single scan shared by `score` and `check`.
+    """Single scan shared by `score`, `check` and `health`.
 
     Dispatch: a non-empty `name` decides the record kind strictly (shadow.verdict /
-    shadow.label / shadow.isolation; other names are ignored). Field sniffing is used only
-    for nameless flat records, where carrying both `verdict` and `label` is ambiguous.
+    shadow.label / shadow.abstain / shadow.override / shadow.isolation; other names are
+    ignored). Field sniffing is used only for nameless flat records, where carrying both
+    `verdict` and `label` is ambiguous.
+
+    Decisions: a verdict or abstention is a decision. Records of another feature_version
+    (when a filter is given) and records older than `since` (when given) are left out
+    before the latest decision per subject is chosen. Labels are not cut by `since`; the
+    caller tests the selected label's time, which is why `label_ruled_at` is kept.
     """
     out = Collected()
     labels_file_resolved = Path(labels_file).resolve() if labels_file else None
+    # subject_key -> (ts, kind, raw verdict, stratum); kind is VERDICT_NAME or ABSTAIN_NAME.
+    decisions: dict[str, tuple[float, str, Any, str | None]] = {}
 
     for fpath in files:
         try:
@@ -373,8 +419,15 @@ def collect_records(
                     out.isolation_events.append(fields)
                     continue
 
+                if name == OVERRIDE_NAME:
+                    kind_value = fields.get("kind")
+                    s_key = fields.get("subject_key")
+                    if isinstance(s_key, str) and s_key and kind_value in OVERRIDE_KINDS:
+                        out.overrides.append((ts, str(kind_value), s_key))
+                    continue
+
                 if name:
-                    if name not in (VERDICT_NAME, LABEL_NAME):
+                    if name not in (VERDICT_NAME, LABEL_NAME, ABSTAIN_NAME):
                         continue
                     kind = name
                 else:
@@ -397,14 +450,28 @@ def collect_records(
                     out.unjoinable += 1
                     continue
 
-                if kind == VERDICT_NAME:
+                if kind in (VERDICT_NAME, ABSTAIN_NAME):
+                    version_key = _version_key(fields.get("feature_version"))
+                    if out.newest_decision is None or ts >= out.newest_decision[0]:
+                        out.newest_decision = (ts, version_key)
+                    if kind == VERDICT_NAME:
+                        out.verdict_versions[version_key] = out.verdict_versions.get(version_key, 0) + 1
                     if feature_version is not None:
                         fv = fields.get("feature_version")
                         if fv is None or str(fv) != feature_version:
+                            if kind == VERDICT_NAME:
+                                out.dropped_by_version[version_key] = out.dropped_by_version.get(version_key, 0) + 1
                             continue
+                    if since is not None and ts < since:
+                        continue
+                    stratum = None
+                    if stratum_field is not None and stratum_field in fields:
+                        stratum = str(fields[stratum_field])
                     # Later line wins on equal ts (read order is deterministic).
-                    if s_key not in out.verdicts or ts >= out.verdicts[s_key][0]:
-                        out.verdicts[s_key] = (ts, fields.get("verdict"))
+                    cur_decision = decisions.get(s_key)
+                    if cur_decision is None or ts >= cur_decision[0]:
+                        raw = fields.get("verdict") if kind == VERDICT_NAME else None
+                        decisions[s_key] = (ts, kind, raw, stratum)
                 else:
                     out.label_records += 1
                     source = str(fields.get("label_source", "at_work"))
@@ -416,6 +483,15 @@ def collect_records(
                     cur = out.labels.get(s_key)
                     if cur is None or (rank, ts) >= (cur[0], cur[1]):
                         out.labels[s_key] = (rank, ts, fields.get("label"), source)
+                        out.label_ruled_at[s_key] = fields.get("ruled_at")
+
+    for s_key, (ts, kind, raw, stratum) in decisions.items():
+        if kind == VERDICT_NAME:
+            out.verdicts[s_key] = (ts, raw)
+        else:
+            out.abstained[s_key] = ts
+        if stratum is not None:
+            out.strata[s_key] = stratum
     return out
 
 
@@ -560,4 +636,6 @@ def score_feature(
         fp_rate=summary.fp_rate,
         precision_exceeds_base_rate=summary.precision_exceeds_base_rate,
         confidence=confidence,
+        abstentions_total=len(coll.abstained),
+        coverage=coverage_of(len(coll.verdicts), len(coll.abstained)) if coll.abstained else None,
     )
