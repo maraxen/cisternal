@@ -90,15 +90,17 @@ def _write_page_doc(
     packet_id: str = PACKET_ID,
     nested: bool = False,
     rev: int | None = None,
+    ruled_at: str = "2026-11-24T10:00:00+00:00",
+    rewrite: str | None = None,
 ) -> None:
     target = source / "cisternal_rulings"
     target.mkdir(parents=True, exist_ok=True)
     doc: dict[str, Any] = {
         "item_id": item_id,
         "answer": {"value": value},
-        "rewrite": None,
+        "rewrite": rewrite,
         "viewer_id": "viewer-1",
-        "ruled_at": "2026-11-24T10:00:00+00:00",
+        "ruled_at": ruled_at,
     }
     if packet_id is not None:
         doc["packet_id"] = packet_id
@@ -1293,3 +1295,141 @@ def test_newer_skip_defers_item_and_does_not_write_older_answer(tmp_path: Path) 
     assert report.deferred == ["feat|k1"]
     assert report.superseded == ["feat|k1"]
     assert "feat|k1" in report.still_open
+
+
+# --- debt 4557: a newer answer that would be dropped is reported as a conflict ---
+
+DAY1 = "2026-12-28T10:00:00+00:00"
+DAY2 = "2026-12-29T10:00:00+00:00"
+
+
+def _stored_present_on_day1(records: Path, packet: RulingPacket, tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    _write_page_doc(first, "doc1", value="present", version=None, rev=1, ruled_at=DAY1)
+    assert _import_page(first, records, packet).imported == ["feat|k1"]
+
+
+def test_newer_different_answer_at_same_rev_is_a_conflict(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _stored_present_on_day1(records, packet, tmp_path)
+
+    second = tmp_path / "second"
+    _write_page_doc(second, "doc1", value="absent", version=None, rev=1, ruled_at=DAY2)
+    report = _import_page(second, records, packet)
+
+    assert report.conflicts == ["feat|k1"]
+    assert report.skipped == []
+    assert report.imported == []
+    assert [lab["label"] for lab in _labels(records)] == [True]
+
+
+def test_newer_same_answer_at_same_rev_is_skipped_not_conflict(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _stored_present_on_day1(records, packet, tmp_path)
+
+    second = tmp_path / "second"
+    _write_page_doc(second, "doc1", value="present", version=None, rev=1, ruled_at=DAY2)
+    report = _import_page(second, records, packet)
+
+    assert report.conflicts == []
+    assert report.skipped == ["feat|k1"]
+    assert report.imported == []
+    assert len(_labels(records)) == 1
+
+
+def test_older_different_answer_after_newer_import_is_skipped_not_conflict(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    newer = tmp_path / "newer"
+    _write_page_doc(newer, "doc1", value="absent", version=None, rev=1, ruled_at=DAY2)
+    _import_page(newer, records, packet)
+
+    older = tmp_path / "older"
+    _write_page_doc(older, "doc1", value="present", version=None, rev=1, ruled_at=DAY1)
+    report = _import_page(older, records, packet)
+
+    assert report.conflicts == []
+    assert report.skipped == ["feat|k1"]
+    assert [lab["label"] for lab in _labels(records)] == [False]
+
+
+def test_newer_same_label_with_different_rewrite_is_a_conflict(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    first = tmp_path / "first"
+    _write_page_doc(first, "doc1", value="present", version=None, rev=1, ruled_at=DAY1)
+    _import_page(first, records, packet)
+
+    second = tmp_path / "second"
+    _write_page_doc(
+        second, "doc1", value="present", version=None, rev=1, ruled_at=DAY2, rewrite="new wording"
+    )
+    report = _import_page(second, records, packet)
+
+    assert report.conflicts == ["feat|k1"]
+    assert report.skipped == []
+    labels = _labels(records)
+    assert len(labels) == 1
+    assert labels[0].get("owner_rewrite") is None
+
+
+def test_higher_rev_with_different_answer_still_imports(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _stored_present_on_day1(records, packet, tmp_path)
+
+    second = tmp_path / "second"
+    _write_page_doc(second, "doc1", value="absent", version=None, rev=2, ruled_at=DAY2)
+    report = _import_page(second, records, packet)
+
+    assert report.imported == ["feat|k1"]
+    assert report.conflicts == []
+    assert {lab["ruling_doc_version"] for lab in _labels(records)} == {1, 2}
+
+
+def test_missing_ruled_at_at_same_rev_does_not_raise(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _stored_present_on_day1(records, packet, tmp_path)
+
+    second = tmp_path / "second"
+    _write_page_doc(second, "doc1", value="absent", version=None, rev=1, ruled_at="")
+    report = _import_page(second, records, packet)
+
+    assert report.conflicts == []
+    assert report.skipped == ["feat|k1"]
+
+
+def test_conflict_cli_exits_1_and_names_the_item(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json(), encoding="utf-8")
+    _stored_present_on_day1(records, packet, tmp_path)
+    second = tmp_path / "second"
+    _write_page_doc(second, "doc1", value="absent", version=None, rev=1, ruled_at=DAY2)
+
+    code = _run_cli(
+        [
+            "--packet", str(packet_path), str(second),
+            "--records-dir", str(records), "--page-url", PAGE_URL,
+        ]
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "feat|k1" in err
+    assert "kept" in err
+    assert "higher rev" in err
+    assert [lab["label"] for lab in _labels(records)] == [True]

@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from cisternal.shadow.events import emit_label
-from cisternal.shadow.ruling.adapters import ImportReport, OwnerRuling
+from cisternal.shadow.ruling.adapters import ImportReport, OwnerRuling, parse_ruled_at
 from cisternal.shadow.ruling.packet import RulingItem, RulingPacket
 from cisternal.shadow.scoring import LABEL_NAME, VERDICT_NAME, _unwrap_record, gather_files
 from cisternal.telemetry.pipeline import init_pipeline, shutdown_pipeline
@@ -118,23 +119,53 @@ def _owner_labels(records_dir: Path, packet_id: str) -> Iterator[dict[str, Any]]
             yield fields
 
 
-def existing_owner_versions(records_dir: Path, packet_id: str) -> dict[Key, list[int | None]]:
-    """Document versions already imported for this packet, per (feature, subject_key)."""
-    seen: dict[Key, list[int | None]] = {}
+def existing_owner_labels(records_dir: Path, packet_id: str) -> dict[Key, list[dict[str, Any]]]:
+    """Owner labels already written for this packet, per (feature, subject_key).
+
+    One scan of the records directory serves every ruling in an import.
+    """
+    seen: dict[Key, list[dict[str, Any]]] = {}
     for fields in _owner_labels(records_dir, packet_id):
         key = (str(fields.get("feature", "")), str(fields.get("subject_key", "")))
-        version = fields.get("ruling_doc_version")
-        seen.setdefault(key, []).append(version if isinstance(version, int) else None)
+        seen.setdefault(key, []).append(fields)
     return seen
 
 
-def _already_imported(versions: list[int | None] | None, doc_version: int | None) -> bool:
+def _stored_version(fields: dict[str, Any]) -> int | None:
+    version = fields.get("ruling_doc_version")
+    return version if isinstance(version, int) else None
+
+
+def _already_imported(stored: list[dict[str, Any]], doc_version: int | None) -> bool:
     """Skip when this version is not newer than one already imported."""
-    if versions is None:
+    if not stored:
         return False
     if doc_version is None:
         return True
-    return any(v is not None and doc_version <= v for v in versions)
+    return any(v is not None and doc_version <= v for v in map(_stored_version, stored))
+
+
+def _latest_stored(stored: list[dict[str, Any]]) -> dict[str, Any]:
+    """The stored label with the latest ruled_at, then the highest ruling_doc_version."""
+
+    def rank(fields: dict[str, Any]) -> tuple[datetime, int]:
+        version = _stored_version(fields)
+        return (parse_ruled_at(fields.get("ruled_at")), -1 if version is None else version)
+
+    return max(stored, key=rank)
+
+
+def _is_conflict(ruling: OwnerRuling, label: bool | None, stored: list[dict[str, Any]]) -> bool:
+    """True when this ruling is later than the stored answer and would change it.
+
+    An older or equally timed ruling is not a conflict; it is simply skipped.
+    """
+    latest = _latest_stored(stored)
+    if parse_ruled_at(ruling.ruled_at) <= parse_ruled_at(latest.get("ruled_at")):
+        return False
+    same_label = latest.get("label") == label
+    same_rewrite = (latest.get("owner_rewrite") or None) == (ruling.rewrite or None)
+    return not (same_label and same_rewrite)
 
 
 class RecordsAdapter:
@@ -168,7 +199,7 @@ class RecordsAdapter:
         report = ImportReport()
         items = item_index(packet)
         verdicts = current_verdict_hashes(records_dir)
-        existing = existing_owner_versions(records_dir, packet.packet_id)
+        existing = existing_owner_labels(records_dir, packet.packet_id)
 
         pending: list[tuple[str, Key, str]] = []
         ruled: set[str] = set()
@@ -191,8 +222,14 @@ class RecordsAdapter:
                 reason = "subject_changed" if key in verdicts else "no_current_verdict"
                 report.refused[ruling.item_id] = reason
                 continue
-            if _already_imported(existing.get(key), ruling.doc_version):
-                report.skipped.append(ruling.item_id)
+            stored = existing.get(key, [])
+            if _already_imported(stored, ruling.doc_version):
+                if _is_conflict(ruling, label, stored):
+                    # A newer answer would change the stored one: keep the stored
+                    # answer and write nothing (the owner re-rules to settle it).
+                    report.conflicts.append(ruling.item_id)
+                else:
+                    report.skipped.append(ruling.item_id)
                 continue
             import_id = uuid.uuid4().hex
             pending.append((ruling.item_id, key, import_id))
@@ -243,6 +280,6 @@ __all__ = [
     "RecordsAdapter",
     "binary_label",
     "current_verdict_hashes",
-    "existing_owner_versions",
+    "existing_owner_labels",
     "item_index",
 ]

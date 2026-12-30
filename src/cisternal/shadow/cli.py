@@ -463,4 +463,11 @@ def shadow_import_labels(
         raise SystemExit(exc.exit_code) from exc
 
     print(json.dumps(report_dict(report), indent=2))
-    raise SystemExit(1 if report.refused or report.not_written else 0)
+    for item_id in report.conflicts:
+        print(
+            f"conflict: {item_id} has a newer owner answer that would change the stored one; "
+            "the stored answer was kept and nothing was written. Rule the item again on the page "
+            "(a higher rev) to settle it.",
+            file=sys.stderr,
+        )
+    raise SystemExit(1 if report.refused or report.not_written or report.conflicts else 0)

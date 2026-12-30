@@ -7,6 +7,10 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+### Fixed
+
+- **A newer owner answer is no longer dropped silently.** When a ruling document is later than the stored owner label for the same item and would change its label or rewrite, the import keeps the stored answer, writes nothing, and lists the item in the new `conflicts` field of the import report. `cisternal shadow import-labels` then prints one line per conflict to stderr and exits 1. Re-ruling the item on the page with a higher rev settles it. An older or same-time answer is still skipped, and re-importing the same answer still exits 0 (debt 4557).
+
 ## 0.2.1 (2026-12-30)
 
 ### Changed
