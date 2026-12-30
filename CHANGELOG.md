@@ -7,6 +7,12 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+## 0.2.1 (2026-12-30)
+
+### Changed
+
+- **doquet 0.5 is allowed.** The runtime dependency is now `doquet>=0.3.1,<0.6`. doquet 0.5 fixes ruling pages that saved an answer when a key was pressed behind the keyboard shortcuts dialog. No cisternal code changed.
+
 ## 0.2.0 (2026-12-28)
 
 ### Changed
