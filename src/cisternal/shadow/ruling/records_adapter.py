@@ -255,7 +255,7 @@ class RecordsAdapter:
             if already or _older_than_unversioned_answer(ruling, stored):
                 if _is_conflict(ruling, label, stored):
                     # A newer answer would change the stored one: keep the stored
-                    # answer and write nothing (the owner re-rules to settle it).
+                    # answer and write nothing (a higher version settles it).
                     report.conflicts.append(ruling.item_id)
                 else:
                     report.skipped.append(ruling.item_id)

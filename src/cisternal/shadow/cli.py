@@ -20,7 +20,7 @@ import doquet
 from cisternal.shadow.mode_state import GateCheckError, check_mode_state
 from cisternal.shadow.resolution import ResolutionError, resolve_log_dir
 from cisternal.shadow.ruling.adapters import load_adapter
-from cisternal.shadow.ruling.doquet_v2 import SCHEMA_V2
+from cisternal.shadow.ruling.doquet_v2 import SCHEMA_V2, client_id_for
 from cisternal.shadow.ruling.importer import ImportUsageError, import_labels, report_dict
 from cisternal.shadow.ruling.packet import (
     DEFAULT_CAP,
@@ -465,7 +465,8 @@ def shadow_import_labels(
     print(json.dumps(report_dict(report), indent=2))
     # A page item (in packet.items wins over a same-id sheet item, as item_index does)
     # is settled by ruling it again on the page. A sheet-only item has no page
-    # version to raise, so the advice is to raise doc_version in labels.json.
+    # version to raise, so the advice is to raise doc_version in labels.json. The
+    # sheet writes client ids there, so the message names that id too.
     page_ids = {item.item_id for item in packet_obj.items}
     sheet_only_ids = {item.item_id for item in packet_obj.sheet_items} - page_ids
     for item_id in report.conflicts:
@@ -474,9 +475,11 @@ def shadow_import_labels(
             "the stored answer was kept and nothing was written. "
         )
         if item_id in sheet_only_ids:
+            client_id = client_id_for(packet_obj.packet_id, item_id)
             advice = (
-                "Set doc_version for this item in labels.json to a number higher than the "
-                "stored one (1 if it has none) and import again to settle it."
+                f"In labels.json, find the entry with item_id {client_id} (an older sheet uses "
+                f"{item_id}), set its doc_version to a number higher than the stored one "
+                "(1 if it has none) and import again to settle it."
             )
         else:
             advice = "Rule the item again on the page (a higher rev) to settle it."

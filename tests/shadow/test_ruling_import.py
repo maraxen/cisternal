@@ -1659,6 +1659,34 @@ def test_sheet_only_conflict_cli_gives_sheet_advice(
     assert [lab["label"] for lab in _labels(records)] == [True]
 
 
+def test_sheet_only_conflict_advice_names_the_id_in_labels_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The sheet writes client ids, so the advice must name the id the owner will find."""
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet, packet_path = _sheet_only_packet_file(records, tmp_path)
+    client_id = client_id_for(packet.packet_id, "feat|k2")
+    labels = tmp_path / "labels.json"
+    args = ["--packet", str(packet_path), str(labels),
+            "--records-dir", str(records), "--confirm-owner"]
+    _write_sheet_doc(labels, item_id=client_id, value="present", ruled_at=DAY1)
+    assert _run_cli(args) == 0
+    _write_sheet_doc(labels, item_id=client_id, value="absent", ruled_at=DAY2)
+    capsys.readouterr()
+
+    assert _run_cli(args) == 1
+    assert f"item_id {client_id}" in capsys.readouterr().err
+
+    doc = json.loads(labels.read_text(encoding="utf-8"))
+    (entry,) = [r for r in doc["rulings"] if r["item_id"] == client_id]
+    entry["doc_version"] = 1
+    labels.write_text(json.dumps(doc), encoding="utf-8")
+    assert _run_cli(args) == 0
+    assert [lab["label"] for lab in _labels(records)] == [True, False]
+
+
 def test_sheet_only_conflict_advice_doc_version_1_imports(tmp_path: Path) -> None:
     records = tmp_path / "logs"
     _write_verdict(records, "k1", ZERO)

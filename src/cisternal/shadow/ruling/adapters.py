@@ -72,8 +72,8 @@ class ImportReport:
     # Item ids whose earlier accepted ruling was replaced by a later one.
     superseded: list[str] = field(default_factory=list)
     # Item ids where a newer ruling would have changed a stored owner answer.
-    # The stored answer is kept, nothing is written, and the item is ruled
-    # again on the page (a higher rev) to settle it.
+    # The stored answer is kept and nothing is written. Settled by a higher
+    # version: re-rule on the page, or raise doc_version in the sheet's labels.json.
     conflicts: list[str] = field(default_factory=list)
 
 
