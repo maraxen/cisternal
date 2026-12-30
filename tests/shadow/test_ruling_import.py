@@ -1517,3 +1517,186 @@ def test_conflict_cli_exits_1_and_names_the_item(
     assert "kept" in err
     assert "higher rev" in err
     assert [lab["label"] for lab in _labels(records)] == [True]
+
+
+# --- debt 4557 follow-up: a page answer never replaces a newer sheet answer ---
+
+DAY3 = "2026-12-30T10:00:00+00:00"
+
+
+def _write_sheet_doc(
+    path: Path,
+    *,
+    item_id: str = "feat|k1",
+    value: str,
+    ruled_at: str,
+    doc_version: int | None = None,
+) -> None:
+    rec = _sheet_ruling(item_id, value)
+    rec["ruled_at"] = ruled_at
+    rec["doc_version"] = doc_version
+    _write_sheet(path, [rec])
+
+
+def _import_sheet(sheet: Path, records: Path, packet: RulingPacket) -> Any:
+    return import_labels(
+        sheet, packet, confirm_owner=True, labels_out=None, records_dir=records,
+    )
+
+
+def _stored_sheet_absent_on_day2(records: Path, packet: RulingPacket, tmp_path: Path) -> None:
+    sheet = tmp_path / "labels.json"
+    _write_sheet_doc(sheet, value="absent", ruled_at=DAY2)
+    assert _import_sheet(sheet, records, packet).imported == ["feat|k1"]
+
+
+def test_older_page_answer_does_not_replace_newer_sheet_answer(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _stored_sheet_absent_on_day2(records, packet, tmp_path)
+
+    page = tmp_path / "page"
+    _write_page_doc(page, "doc1", value="present", version=None, rev=1, ruled_at=DAY1)
+    report = _import_page(page, records, packet)
+
+    assert report.skipped == ["feat|k1"]
+    assert report.imported == []
+    assert report.conflicts == []
+    assert [lab["label"] for lab in _labels(records)] == [False]
+
+
+def test_older_sheet_answer_after_newer_sheet_answer_is_skipped_not_conflict(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _stored_sheet_absent_on_day2(records, packet, tmp_path)
+
+    page = tmp_path / "page"
+    _write_page_doc(page, "doc1", value="present", version=None, rev=1, ruled_at=DAY1)
+    _import_page(page, records, packet)
+
+    later = tmp_path / "later.json"
+    _write_sheet_doc(later, value="absent", ruled_at=DAY3)
+    report = _import_sheet(later, records, packet)
+
+    assert report.conflicts == []
+    assert report.skipped == ["feat|k1"]
+    assert len(_labels(records)) == 1
+
+
+def test_later_page_answer_replaces_older_sheet_answer(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    sheet = tmp_path / "labels.json"
+    _write_sheet_doc(sheet, value="absent", ruled_at=DAY2)
+    _import_sheet(sheet, records, packet)
+
+    page = tmp_path / "page"
+    _write_page_doc(page, "doc1", value="present", version=None, rev=1, ruled_at=DAY3)
+    report = _import_page(page, records, packet)
+
+    assert report.imported == ["feat|k1"]
+    assert report.skipped == []
+    assert [lab["label"] for lab in _labels(records)] == [False, True]
+
+
+def test_page_answer_without_readable_ruled_at_keeps_today_behaviour(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _stored_sheet_absent_on_day2(records, packet, tmp_path)
+
+    page = tmp_path / "page"
+    _write_page_doc(page, "doc1", value="present", version=None, rev=1, ruled_at="")
+    report = _import_page(page, records, packet)
+
+    assert report.imported == ["feat|k1"]
+    assert report.skipped == []
+
+
+# --- debt 4557 follow-up: conflict advice that the owner can follow ---
+
+
+def _sheet_only_packet_file(records: Path, tmp_path: Path) -> tuple[RulingPacket, Path]:
+    packet = _sheet_packet_with_sheet_only(records)
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json(), encoding="utf-8")
+    return packet, packet_path
+
+
+def test_sheet_only_conflict_cli_gives_sheet_advice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    _packet_obj, packet_path = _sheet_only_packet_file(records, tmp_path)
+    first = tmp_path / "first.json"
+    _write_sheet_doc(first, item_id="feat|k2", value="present", ruled_at=DAY1)
+    assert _run_cli(
+        ["--packet", str(packet_path), str(first),
+         "--records-dir", str(records), "--confirm-owner"]
+    ) == 0
+    capsys.readouterr()
+
+    second = tmp_path / "second.json"
+    _write_sheet_doc(second, item_id="feat|k2", value="absent", ruled_at=DAY2)
+    code = _run_cli(
+        ["--packet", str(packet_path), str(second),
+         "--records-dir", str(records), "--confirm-owner"]
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "feat|k2" in err
+    assert "labels.json" in err
+    assert "doc_version" in err
+    assert "higher" in err
+    assert "on the page" not in err
+    assert "higher rev" not in err
+    assert [lab["label"] for lab in _labels(records)] == [True]
+
+
+def test_sheet_only_conflict_advice_doc_version_1_imports(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet, _packet_path = _sheet_only_packet_file(records, tmp_path)
+    first = tmp_path / "first.json"
+    _write_sheet_doc(first, item_id="feat|k2", value="present", ruled_at=DAY1)
+    _import_sheet(first, records, packet)
+    second = tmp_path / "second.json"
+    _write_sheet_doc(second, item_id="feat|k2", value="absent", ruled_at=DAY2)
+    assert _import_sheet(second, records, packet).conflicts == ["feat|k2"]
+
+    _write_sheet_doc(second, item_id="feat|k2", value="absent", ruled_at=DAY2, doc_version=1)
+    report = _import_sheet(second, records, packet)
+
+    assert report.imported == ["feat|k2"]
+    assert report.conflicts == []
+    assert [lab["label"] for lab in _labels(records)] == [True, False]
+
+
+def test_page_item_conflict_keeps_page_wording(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet, packet_path = _sheet_only_packet_file(records, tmp_path)
+    _stored_present_on_day1(records, packet, tmp_path)
+    second = tmp_path / "second"
+    _write_page_doc(second, "doc1", value="absent", version=None, rev=1, ruled_at=DAY2)
+
+    code = _run_cli(
+        ["--packet", str(packet_path), str(second),
+         "--records-dir", str(records), "--page-url", PAGE_URL]
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "feat|k1" in err
+    assert "higher rev" in err
+    assert "labels.json" not in err

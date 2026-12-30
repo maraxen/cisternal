@@ -155,6 +155,34 @@ def _latest_stored(stored: list[dict[str, Any]]) -> dict[str, Any]:
     return max(stored, key=rank)
 
 
+def _readable_ruled_at(raw: Any) -> datetime | None:
+    """`ruled_at` as an instant, or None when it is missing or unreadable.
+
+    `parse_ruled_at` maps unreadable values to its oldest sentinel, so a value
+    equal to that sentinel is treated as unreadable here.
+    """
+    instant = parse_ruled_at(raw)
+    return None if instant == parse_ruled_at(None) else instant
+
+
+def _older_than_unversioned_answer(ruling: OwnerRuling, stored: list[dict[str, Any]]) -> bool:
+    """True when a versioned ruling is older than the latest stored unversioned answer.
+
+    A sheet answer has no version, so versions cannot be compared against it and
+    `ruled_at` decides. Missing or unreadable times keep the existing behaviour.
+    """
+    if not stored or ruling.doc_version is None:
+        return False
+    latest = _latest_stored(stored)
+    if _stored_version(latest) is not None:
+        return False
+    incoming = _readable_ruled_at(ruling.ruled_at)
+    stored_at = _readable_ruled_at(latest.get("ruled_at"))
+    if incoming is None or stored_at is None:
+        return False
+    return incoming < stored_at
+
+
 def _is_conflict(ruling: OwnerRuling, label: bool | None, stored: list[dict[str, Any]]) -> bool:
     """True when this ruling is later than the stored answer and would change it.
 
@@ -223,7 +251,8 @@ class RecordsAdapter:
                 report.refused[ruling.item_id] = reason
                 continue
             stored = existing.get(key, [])
-            if _already_imported(stored, ruling.doc_version):
+            already = _already_imported(stored, ruling.doc_version)
+            if already or _older_than_unversioned_answer(ruling, stored):
                 if _is_conflict(ruling, label, stored):
                     # A newer answer would change the stored one: keep the stored
                     # answer and write nothing (the owner re-rules to settle it).

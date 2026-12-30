@@ -463,11 +463,22 @@ def shadow_import_labels(
         raise SystemExit(exc.exit_code) from exc
 
     print(json.dumps(report_dict(report), indent=2))
+    # A page item (in packet.items wins over a same-id sheet item, as item_index does)
+    # is settled by ruling it again on the page. A sheet-only item has no page
+    # version to raise, so the advice is to raise doc_version in labels.json.
+    page_ids = {item.item_id for item in packet_obj.items}
+    sheet_only_ids = {item.item_id for item in packet_obj.sheet_items} - page_ids
     for item_id in report.conflicts:
-        print(
+        head = (
             f"conflict: {item_id} has a newer owner answer that would change the stored one; "
-            "the stored answer was kept and nothing was written. Rule the item again on the page "
-            "(a higher rev) to settle it.",
-            file=sys.stderr,
+            "the stored answer was kept and nothing was written. "
         )
+        if item_id in sheet_only_ids:
+            advice = (
+                "Set doc_version for this item in labels.json to a number higher than the "
+                "stored one (1 if it has none) and import again to settle it."
+            )
+        else:
+            advice = "Rule the item again on the page (a higher rev) to settle it."
+        print(head + advice, file=sys.stderr)
     raise SystemExit(1 if report.refused or report.not_written or report.conflicts else 0)
