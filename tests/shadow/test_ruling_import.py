@@ -324,6 +324,90 @@ def test_sheet_import_with_confirm_owner_imports(tmp_path: Path) -> None:
     assert labels[0]["label"] is False
 
 
+def _sheet_packet_with_sheet_only(records: Path) -> RulingPacket:
+    packet = _packet(records, items=[_item("k1")])
+    packet.sheet_items = [_item("k2")]
+    packet.sheet_only = ["feat|k2"]
+    return packet
+
+
+def _write_sheet(path: Path, rulings: list[dict[str, Any]]) -> None:
+    path.write_text(
+        json.dumps({"packet_id": PACKET_ID, "rulings": rulings}), encoding="utf-8"
+    )
+
+
+def _sheet_ruling(item_id: str, value: str) -> dict[str, Any]:
+    return {
+        "item_id": item_id,
+        "answer": {"value": value},
+        "rewrite": None,
+        "viewer_id": None,
+        "ruled_at": "2026-11-24T10:00:00+00:00",
+        "doc_version": None,
+        "source_path": "sheet",
+    }
+
+
+def test_sheet_labels_with_client_ids_import_the_right_items(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet = _sheet_packet_with_sheet_only(records)
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json(), encoding="utf-8")
+    sheet = tmp_path / "labels.json"
+    _write_sheet(
+        sheet,
+        [
+            _sheet_ruling(client_id_for(PACKET_ID, "feat|k1"), "absent"),
+            _sheet_ruling(client_id_for(PACKET_ID, "feat|k2"), "present"),
+        ],
+    )
+
+    code = _run_cli(
+        [
+            "--packet", str(packet_path), str(sheet),
+            "--records-dir", str(records), "--confirm-owner",
+        ]
+    )
+
+    assert code == 0
+    labels = _labels(records)
+    assert sorted((lab["subject_key"], lab["label"]) for lab in labels) == [
+        ("k1", False),
+        ("k2", True),
+    ]
+
+
+def test_sheet_labels_with_real_ids_from_an_older_sheet_still_import(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    _write_verdict(records, "k2", ZERO)
+    packet = _sheet_packet_with_sheet_only(records)
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json(), encoding="utf-8")
+    sheet = tmp_path / "labels.json"
+    _write_sheet(
+        sheet,
+        [_sheet_ruling("feat|k1", "absent"), _sheet_ruling("feat|k2", "present")],
+    )
+
+    code = _run_cli(
+        [
+            "--packet", str(packet_path), str(sheet),
+            "--records-dir", str(records), "--confirm-owner",
+        ]
+    )
+
+    assert code == 0
+    labels = _labels(records)
+    assert sorted((lab["subject_key"], lab["label"]) for lab in labels) == [
+        ("k1", False),
+        ("k2", True),
+    ]
+
+
 def test_import_reads_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     records = tmp_path / "logs"
     _write_verdict(records, "k1", ZERO)
