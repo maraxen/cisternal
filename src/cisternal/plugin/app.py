@@ -699,7 +699,8 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
             bundle, source = load_bundle(spec, manifest=manifest)
             if dry_run:
                 # Update checks run before anything is printed, so a refusal
-                # prints only the error. Install's dry run lists nothing.
+                # prints only the error. Install's dry run lists nothing. Hook
+                # smoke checks are left out: they would run the bundle's scripts.
                 if surface == "antigravity":
                     _antigravity_check(
                         bundle.metadata.name, agy_bin=agy_bin, require_installed=require_installed

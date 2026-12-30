@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -761,12 +762,11 @@ def test_failure_reaches_stderr_when_the_logger_is_hidden(
     assert "no installer for surface 'cursor'" in errors[0]
 
 
-def test_failure_is_printed_once_under_default_logging(
-    tmp_path: Path, wheel_app, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _run(wheel_app, ["install", "cursor", "--dry-run"], exit_code=1)
-    err = capsys.readouterr().err
-    assert err.count("no installer for surface 'cursor'") == 1
+def test_failure_is_printed_once_under_default_logging() -> None:
+    # A new process: pytest's own log handlers would hide a second copy.
+    code = "from cisternal.plugin.app import _fail; _fail(ValueError('boom'))"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", "error: boom\n")
 
 
 # ---------------------------------------------------------------------------
