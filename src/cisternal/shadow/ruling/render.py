@@ -10,7 +10,9 @@ blocks are kept, so the sheet carries no capability code.
 The sheet embeds a blind payload, built from an allow-list: `packet_id`, the
 page and sheet items as `item_id`, `show` and `answer` only, and `sheet_only`.
 Item ids are the derived client ids from `client_id_for`, so the sheet shows no
-real id, subject key, feature, probe flag or origin. The downloaded labels
+real id, subject key, feature, probe flag or origin. The allow-list chooses
+fields only: each item's `show` and `answer` are copied as the adapter wrote
+them, so an adapter must keep ids and subject keys out of those two. The downloaded labels
 carry the client ids back, and the importer maps them to real ids.
 `RulingPacket.to_json` is unchanged: the packet file keeps the real ids and
 flags the importer needs. Every `<`, `>` and `&` in the payload is written as a
