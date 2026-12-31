@@ -15,6 +15,8 @@ that ships them; unreleased work sits under "Unreleased".
 
 - **jcode export writes the files jcode reads (debt 3416).** The export now writes `.jcode/mcp.json` and `.jcode/skills/<name>/` (with resources). **It no longer writes `plugin.json`, `marketplace.json` or `agents/`:** jcode 0.81.1 does not read them (owner decision, 2026-12-31). Agents, the marketplace, skills with no body and MCP servers with no command are left out, and the export prints one line for each. Sites that copied `plugin.json` or `agents/` from a jcode export must read `.jcode/` instead.
 
+- **pi export says that a package does not carry MCP servers (debt 3415).** The pi export still writes `.pi/mcp.json`, which pi reads from a trusted project. pi's docs say `pi install` does not load it. When the bundle has MCP servers, the export prints one line saying where to copy them. The statement comes from pi's docs and was not tried with pi. The files written do not change.
+
 ### Fixed
 
 - **Antigravity install refuses a duplicate MCP server name (debt 3722).** Before `agy plugin install` writes anything, the install and its dry run read the Antigravity home (`~/.gemini`) and compare the bundle with it. A server name already in `config/mcp_config.json` or in another installed plugin's `mcp_config.json` refuses the install and names the file and the server, because agy then fails to start. A skill or agent with the same name is reported and does not block. The bundle's own installed copy is not a clash, so reinstalling works. A file that cannot be read is reported as unknown, not as clean. Only names are read; env and command values are never printed.

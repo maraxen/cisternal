@@ -925,6 +925,12 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
 
             for line in jcode_skips(bundle):
                 print(line)
+        if surface == "pi":
+            from cisternal.export.pi import pi_mcp_note  # noqa: PLC0415
+
+            note = pi_mcp_note(bundle)
+            if note:
+                print(note)
         for path, sha256 in result.files:
             print(f"{path}  {sha256}" if dry_run else path)
         if not dry_run:

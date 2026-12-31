@@ -501,6 +501,12 @@ def export(
 
         for line in jcode_skips(bundle):
             print(line)
+    if surface == "pi":
+        from cisternal.export.pi import pi_mcp_note  # noqa: PLC0415
+
+        note = pi_mcp_note(bundle)
+        if note:
+            print(note)
     result = write_bundle(files, out, dry_run=dry_run)
 
     if dry_run:
