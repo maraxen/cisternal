@@ -1,0 +1,21 @@
+# Invented mode file: one combination of settings that existed before spec 261230.
+[feature]
+name = "compat_counts_only"
+description = "Compatibility fixture"
+version = "1"
+
+[ladder]
+current_stage = "shadow"
+
+[shadow]
+traffic_fraction = 1.0
+writes_isolated = true
+writes_isolated_enforced_by = "tests/test_compat_counts_only.py::test_isolated"
+
+[promotion]
+target_stage = "advisory"
+min_verdicts = 8
+min_labels = 6
+isolation_violations_max = 0
+threshold_basis = "invented for this fixture"
+allowed_label_sources = ["frozen_gold", "retrospective"]

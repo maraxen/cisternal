@@ -1,0 +1,10 @@
+{
+ "compat_all_gates.toml": [1, 2, 0, 1, 2, 9, 7, ["enforcer_unimportable:tests/test_compat_all_gates.py::test_isolated", "precision_lower_bound_deficit:0.34/0.40", "recall_lower_bound_deficit:0.15/0.20", "precision_lower_bound_below_base_rate"]],
+ "compat_counts_only.toml": [1, 2, 2, 2, 1, 12, 7, ["enforcer_unimportable:tests/test_compat_counts_only.py::test_isolated", "no_isolation_evidence", "isolation_violation_detected", "precision_lower_bound_below_base_rate"]],
+ "compat_lower_bounds_only.toml": [1, 3, 4, 0, 0, 12, 7, ["enforcer_unimportable:tests/test_compat_lower_bounds_only.py::test_isolated", "precision_lower_bound_deficit:0.16/0.30", "precision_lower_bound_below_base_rate"]],
+ "compat_pinned_default_sources.toml": [1, 1, 1, 1, 2, 9, 7, ["enforcer_unimportable:tests/test_compat_pinned_default_sources.py::test_isolated", "no_isolation_evidence", "precision_deficit:0.50/0.70", "precision_lower_bound_deficit:0.09/0.40", "recall_deficit:0.33/0.70", "precision_lower_bound_below_base_rate", "fpr_exceeded:0.50/0.20"]],
+ "compat_pinned_with_sources.toml": [1, 2, 1, 1, 2, 9, 7, ["enforcer_unimportable:tests/test_compat_pinned_with_sources.py::test_isolated", "precision_deficit:0.67/0.70", "precision_lower_bound_deficit:0.21/0.40", "precision_lower_bound_below_base_rate", "fpr_exceeded:0.50/0.20"]],
+ "compat_precision_only.toml": [1, 3, 4, 0, 0, 12, 7, ["enforcer_unimportable:tests/test_compat_precision_only.py::test_isolated", "no_isolation_evidence", "precision_deficit:0.43/0.60", "precision_lower_bound_deficit:0.16/0.30", "precision_lower_bound_below_base_rate"]],
+ "compat_recall_and_fpr.toml": [1, 1, 2, 2, 2, 12, 7, ["enforcer_unimportable:tests/test_compat_recall_and_fpr.py::test_isolated", "isolation_violation_detected", "recall_deficit:0.33/0.60", "recall_lower_bound_deficit:0.06/0.30", "precision_lower_bound_below_base_rate", "fpr_exceeded:0.50/0.40"]],
+ "compat_recall_only.toml": [1, 2, 2, 1, 2, 12, 7, ["enforcer_unimportable:tests/test_compat_recall_only.py::test_isolated", "no_isolation_evidence", "recall_deficit:0.50/0.60", "recall_lower_bound_deficit:0.15/0.30", "precision_lower_bound_below_base_rate"]]
+}

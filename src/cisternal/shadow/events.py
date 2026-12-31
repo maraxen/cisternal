@@ -9,13 +9,22 @@ Provides non-blocking emit functions for:
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import sys
 import time
+import uuid
+from pathlib import Path
 from typing import Any
 
+from cisternal.shadow.scoring import gather_files
 from cisternal.telemetry.context import _build_record
-from cisternal.telemetry.pipeline import _normalize_level, get_pipeline
+from cisternal.telemetry.pipeline import (
+    _normalize_level,
+    get_pipeline,
+    init_pipeline,
+    shutdown_pipeline,
+)
 
 
 def _emit_shadow_record(name: str, level: int | str | None, fields: dict[str, Any]) -> bool:
@@ -129,6 +138,87 @@ def emit_label(
     return _emit_shadow_record("shadow.label", level, fields)
 
 
+OVERRIDE_KINDS: tuple[str, ...] = ("override", "restore")
+
+
+def emit_abstain(
+    feature: str,
+    subject_key: str,
+    *,
+    reasons: list[str],
+    stage: str,
+    feature_version: str,
+    **extra_fields: Any,
+) -> bool:
+    """Emit a shadow.abstain event: the feature looked at this subject and gave no verdict.
+
+    Args:
+        feature: Unique feature identifier slug.
+        subject_key: Item correlation key (<entity_type>:<id>).
+        reasons: Why no verdict was given.
+        stage: Current lifecycle ladder stage (off, shadow, advisory, enforce).
+        feature_version: Version of the feature that abstained.
+        **extra_fields: Additional domain metadata attached to payload fields.
+
+    Returns:
+        True means the record was enqueued, not written. False otherwise.
+        Never raises.
+    """
+    fields: dict[str, Any] = {
+        "feature": feature,
+        "subject_key": subject_key,
+        "reasons": reasons,
+        "stage": stage,
+        "feature_version": feature_version,
+        **extra_fields,
+    }
+    return _emit_shadow_record("shadow.abstain", None, fields)
+
+
+def emit_override(
+    feature: str,
+    subject_key: str,
+    *,
+    kind: str,
+    reason: str,
+    actor: str,
+    feature_version: str | None = None,
+    **extra_fields: Any,
+) -> bool:
+    """Emit a shadow.override event: a person rejected an outcome, or an action was undone.
+
+    Args:
+        feature: Unique feature identifier slug.
+        subject_key: Item correlation key the override applies to.
+        kind: "override" (a person rejected the outcome) or "restore" (an applied action was undone).
+        reason: Free-text reason for the override.
+        actor: Who made the decision.
+        feature_version: Version the override was made under, if known.
+        **extra_fields: Additional domain metadata attached to payload fields.
+
+    Returns:
+        True means the record was enqueued, not written. False for an unknown kind, or
+        when the pipeline did not accept it. Never raises.
+    """
+    if kind not in OVERRIDE_KINDS:
+        print(
+            f"[cisternal] emit shadow record ('shadow.override') failed: "
+            f"kind must be one of {list(OVERRIDE_KINDS)}, got {kind!r}",
+            file=sys.stderr,
+        )
+        return False
+    fields: dict[str, Any] = {
+        "feature": feature,
+        "subject_key": subject_key,
+        "kind": kind,
+        "reason": reason,
+        "actor": actor,
+        "feature_version": feature_version,
+        **extra_fields,
+    }
+    return _emit_shadow_record("shadow.override", None, fields)
+
+
 def emit_isolation(
     feature: str,
     writes_isolated: bool,
@@ -160,3 +250,66 @@ def emit_isolation(
         **extra_fields,
     }
     return _emit_shadow_record("shadow.isolation", level, fields)
+
+
+def write_override_record(
+    feature: str,
+    subject_key: str,
+    *,
+    kind: str,
+    reason: str,
+    actor: str,
+    records_dir: Path,
+    feature_version: str | None = None,
+) -> bool:
+    """Write one shadow.override record into records_dir, then read it back.
+
+    Used by `cisternal shadow override`, which is a one-shot process: it starts its own
+    pipeline on records_dir, flushes it, and looks for the record it wrote. True only when
+    the record is on disk. Never raises.
+    """
+    if not feature.strip() or not subject_key.strip():
+        # The record scan skips blank keys, so this record would never be counted.
+        print("[cisternal] write shadow.override failed: feature and subject_key must not be blank", file=sys.stderr)
+        return False
+    override_id = uuid.uuid4().hex
+    try:
+        init_pipeline(log_dir=Path(records_dir))
+        try:
+            queued = emit_override(
+                feature,
+                subject_key,
+                kind=kind,
+                reason=reason,
+                actor=actor,
+                feature_version=feature_version,
+                override_id=override_id,
+            )
+        finally:
+            shutdown_pipeline()
+    except Exception as exc:
+        print(f"[cisternal] write shadow.override failed: {exc}", file=sys.stderr)
+        return False
+    return queued and _override_on_disk(Path(records_dir), override_id)
+
+
+def _override_on_disk(records_dir: Path, override_id: str) -> bool:
+    """True when a shadow.override record with this id is in a telemetry file of records_dir."""
+    for path in gather_files(records_dir):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if override_id not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict) or record.get("name") != "shadow.override":
+                continue
+            fields = record.get("fields") if isinstance(record.get("fields"), dict) else record
+            if fields.get("override_id") == override_id:
+                return True
+    return False

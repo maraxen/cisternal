@@ -7,6 +7,11 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+### Added
+
+- **Shadow abstentions and coverage (backlog 7609).** `cisternal.shadow.emit_abstain` records that a feature looked at a subject and gave no verdict (`shadow.abstain`). `emit_override` records that a person rejected an outcome or undid an applied action (`shadow.override`, kind `override` or `restore`). A subject's latest verdict or abstention decides its state. `shadow score` reports coverage (verdict subjects over verdict and abstained subjects), or "not recorded" when there are no abstentions. `shadow check` reports coverage, the abstention count and the verdicts it dropped per version. New optional settings: `[scoring] records_abstentions`, `[scoring] stratum_field` and `[promotion] min_coverage`. A feature with abstentions but no verdict exits 1 with `all_abstained`.
+- **Shadow health and override (backlog 7609).** `cisternal shadow health <feature>` reads the new optional `[ladder] stage_since` (a date and time with a zone) and `proven_version`, and the new `[demotion]` table. Records made before `stage_since` do not count; a label counts only when it was itself made since then (`ruled_at` when present). Rules: override and restore counts, precision and false-positive rate once there are enough new labels, coverage, and an unproven version (the newest verdict or abstention comes from a version other than the proven one). With `stratum_field` it also shows the figures per stratum. It exits 1 when a rule fires, 2 when there is nothing to judge, 3 for a settings mistake (checked at `advisory` or `enforce` only), and 0 otherwise. It is read-only: a person still commits any stage change. `cisternal shadow override <feature> <subject_key> --kind override|restore --reason TEXT --actor NAME` writes the record that health counts. Mode-file loading only checks the names, types and ranges of the new settings, so a mistake in `[demotion]` never switches a feature off.
+
 ## 0.2.2 (2026-12-30)
 
 ### Fixed

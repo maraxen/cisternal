@@ -207,3 +207,110 @@ def test_level_filtering() -> None:
     recs = [r for r in spy.records if r.name == "shadow.verdict"]
     assert len(recs) == 1
     assert recs[0].fields["subject_key"] == "subj:err"
+
+
+def test_emit_abstain_uninitialized_returns_false() -> None:
+    """emit_abstain returns False when pipeline is uninitialized without starting threads."""
+    import cisternal.shadow
+
+    res = cisternal.shadow.emit_abstain(
+        "test_feature",
+        "subj:1",
+        reasons=["out_of_scope"],
+        stage="advisory",
+        feature_version="4",
+    )
+    assert res is False
+    assert cisternal.telemetry.pipeline.get_pipeline() is None
+
+
+def test_emit_override_uninitialized_returns_false() -> None:
+    """emit_override returns False when pipeline is uninitialized."""
+    import cisternal.shadow
+
+    res = cisternal.shadow.emit_override(
+        "test_feature",
+        "subj:1",
+        kind="override",
+        reason="wrong call",
+        actor="owner",
+    )
+    assert res is False
+    assert cisternal.telemetry.pipeline.get_pipeline() is None
+
+
+def test_emit_override_unknown_kind_returns_false_with_notice(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unknown override kind is refused: False, a stderr notice, and no exception."""
+    import cisternal.shadow
+
+    spy = ShadowExporter()
+    cisternal.init(exporters=[spy])
+
+    res = cisternal.shadow.emit_override(
+        "test_feature",
+        "subj:1",
+        kind="undo",
+        reason="typo",
+        actor="owner",
+    )
+    shutdown_pipeline()
+
+    assert res is False
+    assert "shadow.override" in capsys.readouterr().err
+    assert not [r for r in spy.records if r.name == "shadow.override"]
+
+
+def test_emit_abstain_initialized() -> None:
+    """emit_abstain enqueues a shadow.abstain record with the spec fields."""
+    import cisternal.shadow
+
+    spy = ShadowExporter()
+    cisternal.init(exporters=[spy])
+
+    ok = cisternal.shadow.emit_abstain(
+        "demo_feature",
+        "item:9",
+        reasons=["no_label_box", "crop_too_small"],
+        stage="advisory",
+        feature_version="4",
+        project="demo",
+    )
+    assert ok is True
+
+    _wait_for_records(spy, 1, "shadow.abstain")
+    shutdown_pipeline()
+
+    rec = next(r for r in spy.records if r.name == "shadow.abstain")
+    assert rec.fields["feature"] == "demo_feature"
+    assert rec.fields["subject_key"] == "item:9"
+    assert rec.fields["reasons"] == ["no_label_box", "crop_too_small"]
+    assert rec.fields["stage"] == "advisory"
+    assert rec.fields["feature_version"] == "4"
+    assert rec.fields["project"] == "demo"
+
+
+def test_emit_override_initialized_both_kinds() -> None:
+    """emit_override enqueues shadow.override for kind 'override' and kind 'restore'."""
+    import cisternal.shadow
+
+    spy = ShadowExporter()
+    cisternal.init(exporters=[spy])
+
+    assert cisternal.shadow.emit_override(
+        "demo_feature", "item:9", kind="override", reason="wrong", actor="owner"
+    ) is True
+    assert cisternal.shadow.emit_override(
+        "demo_feature", "item:9", kind="restore", reason="undone", actor="owner",
+        feature_version="4",
+    ) is True
+
+    _wait_for_records(spy, 2, "shadow.override")
+    shutdown_pipeline()
+
+    recs = [r for r in spy.records if r.name == "shadow.override"]
+    assert [r.fields["kind"] for r in recs] == ["override", "restore"]
+    assert recs[0].fields["actor"] == "owner"
+    assert recs[0].fields["reason"] == "wrong"
+    assert recs[1].fields["feature_version"] == "4"

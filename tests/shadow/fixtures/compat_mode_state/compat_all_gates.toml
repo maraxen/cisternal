@@ -1,0 +1,25 @@
+# Invented mode file: one combination of settings that existed before spec 261230.
+[feature]
+name = "compat_all_gates"
+description = "Compatibility fixture"
+
+[ladder]
+current_stage = "shadow"
+
+[shadow]
+writes_isolated = true
+writes_isolated_enforced_by = "tests/test_compat_all_gates.py::test_isolated"
+
+[promotion]
+target_stage = "advisory"
+min_verdicts = 8
+min_labels = 6
+isolation_violations_max = 0
+threshold_basis = "invented for this fixture"
+allowed_label_sources = ["frozen_gold", "owner_confirmed", "at_work"]
+min_precision = 0.7
+min_precision_lower_bound = 0.4
+min_recall = 0.5
+min_recall_lower_bound = 0.2
+max_fp_rate = 0.3
+feature_version = "abc123"
