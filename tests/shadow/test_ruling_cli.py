@@ -101,7 +101,7 @@ def test_packet_cli_writes_packet(
     assert packet.origin.store_path == str(store.resolve())
     assert packet.origin.session_id == "sess-1"
     assert packet.origin.task_id == "261124_shadow-ruling-ui"
-    assert packet.items[0].is_probe  # probes first
+    assert any(it.is_probe for it in packet.items)  # the probe is in the packet, not pinned first
 
 
 def test_packet_cli_nothing_open(

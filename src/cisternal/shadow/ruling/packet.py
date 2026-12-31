@@ -1,13 +1,16 @@
 """Ruling packet model (spec §5.1).
 
 A packet is the unit a reviewer rules on: a bounded, ordered list of items
-drawn from one shadow store. Probes come first so the owner sees known-answer
-checks before findings. `show` carries only what the owner may read; it never
-holds a verdict, judge hint or relayed answer.
+drawn from one shadow store. Probes are selected before findings, so a cap or
+an SVG budget never drops a probe while a finding stays. Their position in the
+packet is then mixed among the findings, so position does not reveal which
+items are probes. `show` carries only what the owner may read; it never holds
+a verdict, judge hint or relayed answer.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from dataclasses import asdict, dataclass, field, replace
@@ -118,16 +121,48 @@ def _svg_bytes(item: RulingItem) -> int:
     return len(svg.encode("utf-8")) if isinstance(svg, str) else 0
 
 
+def _probe_key(item_id: str) -> int:
+    """A stable number for an item id; the same id always gives the same key."""
+    return int.from_bytes(hashlib.sha256(item_id.encode("utf-8")).digest()[:8], "big")
+
+
+def _mix_probes(items: list[RulingItem]) -> list[RulingItem]:
+    """Findings keep their order; each probe goes to a gap chosen by its id hash.
+
+    Probes are visited in hash order, so the result never depends on the order
+    the probes arrived in. Within a gap they keep that same hash order.
+    """
+    findings = [it for it in items if not it.is_probe]
+    probes = sorted(
+        (it for it in items if it.is_probe),
+        key=lambda it: (_probe_key(it.item_id), it.item_id),
+    )
+    gaps: list[list[RulingItem]] = [[] for _ in range(len(findings) + 1)]
+    for probe in probes:
+        gaps[_probe_key(probe.item_id) % len(gaps)].append(probe)
+    mixed: list[RulingItem] = []
+    for index, gap in enumerate(gaps):
+        mixed.extend(gap)
+        if index < len(findings):
+            mixed.append(findings[index])
+    return mixed
+
+
 def build_packet(
     items: list[RulingItem], origin: Origin, cap: int = DEFAULT_CAP
 ) -> RulingPacket:
-    """Order, cap and budget items into a packet.
+    """Select, budget and order items into a packet.
 
-    Probes precede findings; each kind keeps its input order. The first `cap`
-    items are considered, the rest are dropped from this packet. Each SVG is
-    sanitized; an SVG that is unsafe, or over the per-item cap, moves its item
-    to `sheet_only`. If the packet's SVG total still exceeds the packet cap,
+    Selection comes first, with probes ahead of findings in the selection order,
+    so the cap and the SVG budget drop findings before they drop a probe. The
+    first `cap` items are considered, the rest are dropped from this packet. Each
+    SVG is sanitized; an SVG that is unsafe, or over the per-item cap, moves its
+    item to `sheet_only`. If the packet's SVG total still exceeds the packet cap,
     items with SVGs are moved to `sheet_only` from the end.
+
+    The result is then ordered: findings keep their input order, and each probe
+    sits at a position derived from a sha256 of its item id. The same items give
+    the same order. `sheet_items` and `sheet_only` follow that same order.
 
     Raises:
         PacketError: An item's id does not match its feature and subject, or
@@ -168,13 +203,15 @@ def build_packet(
             moved[dropped.item_id] = dropped
         idx -= 1
 
-    sheet_only = [it.item_id for it in ordered if it.item_id in moved]
+    mixed = _mix_probes(ordered)
+    kept_by_id = {it.item_id: it for it in kept}
+    sheet_only = [it.item_id for it in mixed if it.item_id in moved]
     sheet_items = [moved[item_id] for item_id in sheet_only]
     return RulingPacket(
         packet_id=f"pkt_{uuid.uuid4().hex[:16]}",
         created_at=datetime.now(UTC).isoformat(timespec="seconds"),
         origin=origin,
-        items=kept,
+        items=[kept_by_id[it.item_id] for it in mixed if it.item_id in kept_by_id],
         sheet_only=sheet_only,
         sheet_items=sheet_items,
     )
