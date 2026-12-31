@@ -15,6 +15,7 @@ that ships them; unreleased work sits under "Unreleased".
 
 - **jcode export writes the files jcode reads (debt 3416).** The export now writes `.jcode/mcp.json` and `.jcode/skills/<name>/` (with resources). **It no longer writes `plugin.json`, `marketplace.json` or `agents/`:** jcode 0.81.1 does not read them (owner decision, 2026-12-31). Agents, the marketplace, skills with no body and MCP servers with no command are left out, and the export prints one line for each. Sites that copied `plugin.json` or `agents/` from a jcode export must read `.jcode/` instead.
 
+- **opencode export is checked by opencode (debt 3414).** The export keeps the flat `mcp.<name>` form, which opencode 1.17.11 accepts. Its `mcp.servers` form exits 1 in `opencode debug config`, so the change proposed in the debt is not made. The output is unchanged. A test runs `opencode debug config` on the export with an empty HOME and fails if a server is not listed. It is skipped when opencode is missing.
 - **pi export says that a package does not carry MCP servers (debt 3415).** The pi export still writes `.pi/mcp.json`, which pi reads from a trusted project. pi's docs say `pi install` does not load it. When the bundle has MCP servers, the export prints one line saying where to copy them. The statement comes from pi's docs and was not tried with pi. The files written do not change.
 
 ### Fixed
