@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 import subprocess
 
@@ -10,6 +11,7 @@ import pytest
 
 from cisternal.usage.registrations import (
     ActiveRegistrations,
+    _read_json_file,
     scan_active_registrations,
 )
 
@@ -289,3 +291,30 @@ class TestRegistrationsCacheFingerprint:
         )
         fp2 = json.loads((sessions_dir / "active_servers.json").read_text())["fingerprint"]
         assert fp1 != fp2
+
+
+class TestReadJsonFile:
+    """An empty config file is not a warning; a malformed one still is."""
+
+    @pytest.mark.parametrize("content", ["", "   ", "\n\t  \n"])
+    def test_empty_or_whitespace_file_is_silent(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content: str
+    ) -> None:
+        path = tmp_path / ".mcp.json"
+        path.write_text(content, encoding="utf-8")
+        caplog.set_level(logging.DEBUG, logger="cisternal.usage.registrations")
+
+        assert _read_json_file(path) == {}
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    def test_malformed_file_still_warns(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        path = tmp_path / ".mcp.json"
+        path.write_text("{not json", encoding="utf-8")
+        caplog.set_level(logging.DEBUG, logger="cisternal.usage.registrations")
+
+        assert _read_json_file(path) == {}
+        warnings_seen = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings_seen) == 1
+        assert str(path) in warnings_seen[0].getMessage()
