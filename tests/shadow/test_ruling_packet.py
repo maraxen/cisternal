@@ -1,6 +1,6 @@
 """Tests for cisternal.shadow.ruling packet model, SVG sanitizer and adapter protocol.
 
-Covers the Task 1 contract: probes-first ordering with a cap, verdict-key
+Covers the Task 1 contract: probe selection under a cap, mixed probe order, verdict-key
 rejection in `show`, SVG allowlist sanitizing, the per-item and per-packet SVG
 budgets with sheet-only overflow, and packet JSON round-trip with version gate.
 """
@@ -16,6 +16,7 @@ from cisternal.shadow.ruling.packet import (
     Origin,
     PacketError,
     RulingItem,
+    RulingPacket,
     build_packet,
     load_packet,
 )
@@ -51,14 +52,117 @@ def _svg_of_bytes(n: int) -> str:
     return f"{head}<desc>{'x' * filler_len}</desc>{tail}"
 
 
-def test_build_packet_orders_probes_first_and_caps() -> None:
-    items = [_item(i) for i in range(40)] + [
-        _item(100 + i, probe=True) for i in range(5)
-    ]
-    packet = build_packet(items, ORIGIN)
+def test_build_packet_caps_and_keeps_every_probe_under_the_cap() -> None:
+    findings = [_item(i) for i in range(40)]
+    probes = [_item(100 + i, probe=True) for i in range(5)]
+    packet = build_packet(findings + probes, ORIGIN)
     assert len(packet.items) == 40
-    assert all(it.is_probe for it in packet.items[:5])
-    assert not any(it.is_probe for it in packet.items[5:])
+    kept = {it.item_id for it in packet.items}
+    assert kept == {it.item_id for it in probes} | {it.item_id for it in findings[:35]}
+    assert [it.item_id for it in packet.items if not it.is_probe] == [
+        it.item_id for it in findings[:35]
+    ]
+
+
+def _order(packet: RulingPacket) -> list[str]:
+    return [it.item_id for it in packet.items]
+
+
+def test_probe_order_does_not_depend_on_input_order() -> None:
+    findings = [_item(i) for i in range(12)]
+    probes = [_item(100 + i, probe=True) for i in range(4)]
+    forward = _order(build_packet(findings + probes, ORIGIN))
+    probes_first = _order(build_packet(probes + findings, ORIGIN))
+    probes_reversed = _order(build_packet(findings + list(reversed(probes)), ORIGIN))
+    assert forward == probes_first == probes_reversed
+
+
+def test_same_items_give_the_same_order_each_time() -> None:
+    items = [_item(i) for i in range(12)] + [_item(100 + i, probe=True) for i in range(4)]
+    assert _order(build_packet(items, ORIGIN)) == _order(build_packet(items, ORIGIN))
+
+
+def test_findings_keep_their_order_and_probes_fall_among_them() -> None:
+    findings = [_item(i) for i in range(12)]
+    probes = [_item(100 + i, probe=True) for i in range(4)]
+    packet = build_packet(findings + probes, ORIGIN)
+    assert [it.item_id for it in packet.items if not it.is_probe] == [
+        it.item_id for it in findings
+    ]
+    assert not all(it.is_probe for it in packet.items[:4])
+
+
+@pytest.mark.parametrize(("n_findings", "n_probes"), [(30, 4), (10, 10), (1, 4)])
+def test_every_slot_is_equally_likely_to_hold_a_probe(n_findings: int, n_probes: int) -> None:
+    """Also when probes outnumber findings. The ids are fixed, so this cannot flake."""
+    sets = 1500
+    n = n_findings + n_probes
+    counts = [0] * n
+    for s in range(sets):
+        items = [_item(s * 100 + i) for i in range(n_findings)]
+        items += [_item(s * 100 + 50 + i, probe=True) for i in range(n_probes)]
+        for slot, item in enumerate(build_packet(items, ORIGIN).items):
+            counts[slot] += item.is_probe
+    fair = n_probes / n
+    assert max(abs(c / sets - fair) for c in counts) < 0.05
+
+
+def test_order_is_the_same_in_every_process() -> None:
+    """Pinned: an order built on hash() would change from run to run."""
+    items = [_item(i) for i in range(6)] + [_item(100 + i, probe=True) for i in range(3)]
+    assert [i.removeprefix("feat|") for i in _order(build_packet(items, ORIGIN))] == [
+        "k0", "k102", "k1", "k2", "k3", "k100", "k4", "k101", "k5",
+    ]
+
+
+def test_items_that_share_an_id_are_all_kept() -> None:
+    bad = {"text": "moved", "image_svg": "<svg><not-closed"}
+    items = [_item(1, show={"text": "a"}), _item(1, show={"text": "b"}), _item(1, show=bad)]
+    items.append(_item(1, probe=True, show={"text": "probe"}))
+    packet = build_packet(items, ORIGIN)
+    assert sorted(it.show["text"] for it in packet.items) == ["a", "b", "probe"]
+    assert [it.show["text"] for it in packet.sheet_items] == ["moved"]
+    assert packet.sheet_only == ["feat|k1"]
+
+
+def test_sheet_only_follows_the_same_order_as_the_packet() -> None:
+    def with_svg(i: int, svg: str | None, *, probe: bool = False) -> RulingItem:
+        show: dict = {"text": f"t{i}"}
+        if svg is not None:
+            show["image_svg"] = svg
+        return _item(i, probe=probe, show=show)
+
+    bad = "<svg><not-closed"
+    good = _svg_of_bytes(1024)
+    spec = [
+        (0, bad, False), (1, good, False), (2, None, False), (3, good, False),
+        (100, bad, True), (101, good, True), (102, None, True),
+        (4, good, False), (5, None, False),
+    ]
+    rejected = build_packet([with_svg(i, svg, probe=p) for i, svg, p in spec], ORIGIN)
+    clean = build_packet(
+        [with_svg(i, None if svg == bad else svg, probe=p) for i, svg, p in spec], ORIGIN
+    )
+    clean_order = _order(clean)
+    assert rejected.sheet_only
+    assert rejected.sheet_only == [
+        item_id for item_id in clean_order if item_id in rejected.sheet_only
+    ]
+    assert [it.item_id for it in rejected.sheet_items] == rejected.sheet_only
+
+
+def test_svg_budget_drops_findings_before_any_probe() -> None:
+    findings = [
+        _item(i, show={"text": "t", "image_svg": _svg_of_bytes(290 * 1024)})
+        for i in range(30)
+    ]
+    probes = [
+        _item(100 + i, probe=True, show={"text": "t", "image_svg": _svg_of_bytes(290 * 1024)})
+        for i in range(3)
+    ]
+    packet = build_packet(findings + probes, ORIGIN)
+    assert {p.item_id for p in probes} <= {it.item_id for it in packet.items}
+    assert packet.sheet_only == [it.item_id for it in findings[-5:]]
 
 
 def test_show_rejects_verdict_keys() -> None:

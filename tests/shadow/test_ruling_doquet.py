@@ -114,8 +114,8 @@ def test_page_packet_omits_probe_and_subject_key(tmp_path: Path) -> None:
         assert "is_probe" not in item
         assert "subject_key" not in item
     # The local packet (what the importer reads) keeps them.
-    assert packet.items[0].is_probe is True
-    assert packet.items[0].subject_key == "k1"
+    probe = next(it for it in packet.items if it.is_probe)
+    assert probe.subject_key == "k1"
 
 
 def test_sheet_items_svg_not_on_page_and_packet_unmutated(tmp_path: Path) -> None:

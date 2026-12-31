@@ -183,17 +183,47 @@ def _older_than_unversioned_answer(ruling: OwnerRuling, stored: list[dict[str, A
     return incoming < stored_at
 
 
-def _is_conflict(ruling: OwnerRuling, label: bool | None, stored: list[dict[str, Any]]) -> bool:
-    """True when this ruling is later than the stored answer and would change it.
+def _is_stored_copy(ruling: OwnerRuling, label: bool | None, fields: dict[str, Any]) -> bool:
+    """True when a stored label is this ruling again: same version, instant, label and rewrite."""
+    return (
+        _stored_version(fields) == ruling.doc_version
+        and parse_ruled_at(fields.get("ruled_at")) == parse_ruled_at(ruling.ruled_at)
+        and fields.get("label") == label
+        and (fields.get("owner_rewrite") or None) == (ruling.rewrite or None)
+    )
 
-    An older or equally timed ruling is not a conflict; it is simply skipped.
-    """
-    latest = _latest_stored(stored)
-    if parse_ruled_at(ruling.ruled_at) <= parse_ruled_at(latest.get("ruled_at")):
+
+def _later_and_changes(ruling: OwnerRuling, label: bool | None, fields: dict[str, Any]) -> bool:
+    """True when this ruling is later than a stored answer and would change it."""
+    if parse_ruled_at(ruling.ruled_at) <= parse_ruled_at(fields.get("ruled_at")):
         return False
-    same_label = latest.get("label") == label
-    same_rewrite = (latest.get("owner_rewrite") or None) == (ruling.rewrite or None)
+    same_label = fields.get("label") == label
+    same_rewrite = (fields.get("owner_rewrite") or None) == (ruling.rewrite or None)
     return not (same_label and same_rewrite)
+
+
+def _highest_versioned(stored: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The stored answer with the highest ruling_doc_version, then the latest ruled_at."""
+    versioned = [f for f in stored if _stored_version(f) is not None]
+    if not versioned:
+        return None
+    return max(versioned, key=lambda f: (_stored_version(f), parse_ruled_at(f.get("ruled_at"))))
+
+
+def _is_conflict(ruling: OwnerRuling, label: bool | None, stored: list[dict[str, Any]]) -> bool:
+    """True when a ruling that is not imported would change a stored answer it is later than.
+
+    Two stored answers are compared: the latest-dated one, and the one with the highest
+    ruling_doc_version, because a version and a date can disagree. A copy of a stored
+    ruling is never a conflict. An older or equally timed ruling is simply skipped.
+    """
+    if any(_is_stored_copy(ruling, label, f) for f in stored):
+        return False
+    candidates = [_latest_stored(stored)]
+    highest = _highest_versioned(stored)
+    if highest is not None:
+        candidates.append(highest)
+    return any(_later_and_changes(ruling, label, f) for f in candidates)
 
 
 class RecordsAdapter:

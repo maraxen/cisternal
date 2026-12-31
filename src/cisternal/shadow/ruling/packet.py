@@ -1,13 +1,16 @@
 """Ruling packet model (spec §5.1).
 
 A packet is the unit a reviewer rules on: a bounded, ordered list of items
-drawn from one shadow store. Probes come first so the owner sees known-answer
-checks before findings. `show` carries only what the owner may read; it never
-holds a verdict, judge hint or relayed answer.
+drawn from one shadow store. Probes are selected before findings, so a cap or
+an SVG budget never drops a probe while a finding stays. Their position in the
+packet is then mixed among the findings, so position does not reveal which
+items are probes. `show` carries only what the owner may read; it never holds
+a verdict, judge hint or relayed answer.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from dataclasses import asdict, dataclass, field, replace
@@ -118,16 +121,41 @@ def _svg_bytes(item: RulingItem) -> int:
     return len(svg.encode("utf-8")) if isinstance(svg, str) else 0
 
 
+def _digest(*parts: str) -> bytes:
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).digest()
+
+
+def _mixed_order(items: list[RulingItem]) -> list[int]:
+    """Indices into `items` in packet order: findings as given, probes spread among them.
+
+    Every slot is equally likely to hold a probe. The slots depend only on the set of
+    item ids, so the same items give the same order however the probes arrived.
+    """
+    findings = [i for i, it in enumerate(items) if not it.is_probe]
+    probes = [i for i, it in enumerate(items) if it.is_probe]
+    probes.sort(key=lambda i: (_digest(items[i].item_id), items[i].item_id))
+    seed = _digest(*sorted(it.item_id for it in items)).hex()
+    slots = sorted(range(len(items)), key=lambda slot: _digest(seed, str(slot)))
+    probe_slots = set(slots[: len(probes)])
+    next_probe, next_finding = iter(probes), iter(findings)
+    return [next(next_probe if slot in probe_slots else next_finding) for slot in range(len(items))]
+
+
 def build_packet(
     items: list[RulingItem], origin: Origin, cap: int = DEFAULT_CAP
 ) -> RulingPacket:
-    """Order, cap and budget items into a packet.
+    """Select, budget and order items into a packet.
 
-    Probes precede findings; each kind keeps its input order. The first `cap`
-    items are considered, the rest are dropped from this packet. Each SVG is
-    sanitized; an SVG that is unsafe, or over the per-item cap, moves its item
-    to `sheet_only`. If the packet's SVG total still exceeds the packet cap,
+    Selection comes first, with probes ahead of findings in the selection order,
+    so the cap and the SVG budget drop findings before they drop a probe. The
+    first `cap` items are considered, the rest are dropped from this packet. Each
+    SVG is sanitized; an SVG that is unsafe, or over the per-item cap, moves its
+    item to `sheet_only`. If the packet's SVG total still exceeds the packet cap,
     items with SVGs are moved to `sheet_only` from the end.
+
+    The result is then ordered: findings keep their input order, and probes take
+    slots spread evenly over the packet, derived from a sha256 of the item ids. The
+    same items give the same order. `sheet_items` and `sheet_only` follow that same order.
 
     Raises:
         PacketError: An item's id does not match its feature and subject, or
@@ -141,41 +169,40 @@ def build_packet(
     ]
     ordered = ordered[:cap]
 
-    moved: dict[str, RulingItem] = {}
-    kept: list[RulingItem] = []
-    for item in ordered:
+    # Keyed by index into `ordered`, not by item id: two items may share an id.
+    moved: dict[int, RulingItem] = {}
+    kept: dict[int, RulingItem] = {}
+    for idx, item in enumerate(ordered):
         svg = item.show.get("image_svg")
         if isinstance(svg, str):
             try:
                 clean = sanitize_svg(svg)
             except SvgRejected:
-                moved[item.item_id] = replace(
-                    item, show={**item.show, "image_svg": None}
-                )
+                moved[idx] = replace(item, show={**item.show, "image_svg": None})
                 continue
             item = replace(item, show={**item.show, "image_svg": clean})
             if len(clean.encode("utf-8")) > SVG_ITEM_CAP_BYTES:
-                moved[item.item_id] = item
+                moved[idx] = item
                 continue
-        kept.append(item)
+        kept[idx] = item
 
-    total = sum(_svg_bytes(it) for it in kept)
-    idx = len(kept) - 1
-    while total > SVG_PACKET_CAP_BYTES and idx >= 0:
-        if _svg_bytes(kept[idx]) > 0:
-            dropped = kept.pop(idx)
-            total -= _svg_bytes(dropped)
-            moved[dropped.item_id] = dropped
-        idx -= 1
+    total = sum(_svg_bytes(it) for it in kept.values())
+    for idx in sorted(kept, reverse=True):
+        if total <= SVG_PACKET_CAP_BYTES:
+            break
+        size = _svg_bytes(kept[idx])
+        if size > 0:
+            total -= size
+            moved[idx] = kept.pop(idx)
 
-    sheet_only = [it.item_id for it in ordered if it.item_id in moved]
-    sheet_items = [moved[item_id] for item_id in sheet_only]
+    order = _mixed_order(ordered)
+    sheet_items = [moved[idx] for idx in order if idx in moved]
     return RulingPacket(
         packet_id=f"pkt_{uuid.uuid4().hex[:16]}",
         created_at=datetime.now(UTC).isoformat(timespec="seconds"),
         origin=origin,
-        items=kept,
-        sheet_only=sheet_only,
+        items=[kept[idx] for idx in order if idx in kept],
+        sheet_only=[it.item_id for it in sheet_items],
         sheet_items=sheet_items,
     )
 

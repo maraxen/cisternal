@@ -19,6 +19,7 @@ import cisternal.shadow.ruling.adapters as adapters_mod
 import cisternal.shadow.cli as cli_mod
 import cisternal.shadow.ruling.importer as importer_mod
 import cisternal.shadow.ruling.records_adapter as records_mod
+from cisternal.shadow.ruling.records_adapter import _is_conflict
 from cisternal.cli import app
 from cisternal.shadow.resolution import ResolutionError
 from cisternal.shadow.ruling.adapters import OwnerRuling
@@ -1515,7 +1516,7 @@ def test_conflict_cli_exits_1_and_names_the_item(
     err = capsys.readouterr().err
     assert "feat|k1" in err
     assert "kept" in err
-    assert "higher rev" in err
+    assert "rev is higher" in err
     assert [lab["label"] for lab in _labels(records)] == [True]
 
 
@@ -1655,7 +1656,7 @@ def test_sheet_only_conflict_cli_gives_sheet_advice(
     assert "doc_version" in err
     assert "higher" in err
     assert "on the page" not in err
-    assert "higher rev" not in err
+    assert "rev is higher" not in err
     assert [lab["label"] for lab in _labels(records)] == [True]
 
 
@@ -1726,5 +1727,169 @@ def test_page_item_conflict_keeps_page_wording(
     assert code == 1
     err = capsys.readouterr().err
     assert "feat|k1" in err
-    assert "higher rev" in err
+    assert "rev is higher" in err
     assert "labels.json" not in err
+
+
+# --- debt 4674: a version that is dated earlier, and disagrees with the highest stored
+# version, is a conflict; a copy of a stored ruling, or an older one, is only skipped ---
+
+T1 = "2026-12-26T10:00:00+00:00"
+T2 = "2026-12-27T10:00:00+00:00"
+T3 = "2026-12-28T10:00:00+00:00"
+T4 = "2026-12-29T10:00:00+00:00"
+
+
+def _store_v3_at_t4_and_v5_at_t2(records: Path, packet: RulingPacket, tmp_path: Path) -> None:
+    """Stored: version 3 ruled at T4 (absent), then version 5 ruled at T2 (present)."""
+    first = tmp_path / "v3"
+    _write_page_doc(first, "doc1", value="absent", version=None, rev=3, ruled_at=T4)
+    assert _import_page(first, records, packet).imported == ["feat|k1"]
+    second = tmp_path / "v5"
+    _write_page_doc(second, "doc1", value="present", version=None, rev=5, ruled_at=T2)
+    assert _import_page(second, records, packet).imported == ["feat|k1"]
+
+
+def _stored_pairs(records: Path) -> list[tuple[int, bool]]:
+    return sorted((lab["ruling_doc_version"], lab["label"]) for lab in _labels(records))
+
+
+def test_version_4_at_t3_disagreeing_with_version_5_is_a_conflict(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _store_v3_at_t4_and_v5_at_t2(records, packet, tmp_path)
+
+    incoming = tmp_path / "v4"
+    _write_page_doc(incoming, "doc1", value="absent", version=None, rev=4, ruled_at=T3)
+    report = _import_page(incoming, records, packet)
+
+    assert report.conflicts == ["feat|k1"]
+    assert report.skipped == []
+    assert report.imported == []
+    assert _stored_pairs(records) == [(3, False), (5, True)]
+
+
+def test_version_4_at_t3_agreeing_with_version_5_is_skipped(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _store_v3_at_t4_and_v5_at_t2(records, packet, tmp_path)
+
+    incoming = tmp_path / "v4"
+    _write_page_doc(incoming, "doc1", value="present", version=None, rev=4, ruled_at=T3)
+    report = _import_page(incoming, records, packet)
+
+    assert report.conflicts == []
+    assert report.skipped == ["feat|k1"]
+    assert _stored_pairs(records) == [(3, False), (5, True)]
+
+
+def test_version_4_at_t1_is_skipped_not_conflict(tmp_path: Path) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _store_v3_at_t4_and_v5_at_t2(records, packet, tmp_path)
+
+    incoming = tmp_path / "v4"
+    _write_page_doc(incoming, "doc1", value="absent", version=None, rev=4, ruled_at=T1)
+    report = _import_page(incoming, records, packet)
+
+    assert report.conflicts == []
+    assert report.skipped == ["feat|k1"]
+    assert _stored_pairs(records) == [(3, False), (5, True)]
+
+
+@pytest.mark.parametrize(("rev", "ruled_at", "value"), [(3, T4, "absent"), (5, T2, "present")])
+def test_importing_a_stored_ruling_again_is_skipped(
+    tmp_path: Path, rev: int, ruled_at: str, value: str
+) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    _store_v3_at_t4_and_v5_at_t2(records, packet, tmp_path)
+
+    again = tmp_path / "again"
+    _write_page_doc(again, "doc1", value=value, version=None, rev=rev, ruled_at=ruled_at)
+    report = _import_page(again, records, packet)
+
+    assert report.conflicts == []
+    assert report.skipped == ["feat|k1"]
+    assert _stored_pairs(records) == [(3, False), (5, True)]
+
+
+def test_version_4_at_t3_disagreeing_with_version_5_exits_1_from_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json(), encoding="utf-8")
+    _store_v3_at_t4_and_v5_at_t2(records, packet, tmp_path)
+
+    incoming = tmp_path / "v4"
+    _write_page_doc(incoming, "doc1", value="absent", version=None, rev=4, ruled_at=T3)
+    code = _run_cli(
+        ["--packet", str(packet_path), str(incoming),
+         "--records-dir", str(records), "--page-url", PAGE_URL]
+    )
+
+    assert code == 1
+    assert "feat|k1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("rev", "ruled_at", "value"), [(3, T4, "absent"), (5, T2, "present")])
+def test_importing_a_stored_ruling_again_exits_0_from_cli(
+    tmp_path: Path, rev: int, ruled_at: str, value: str
+) -> None:
+    records = tmp_path / "logs"
+    _write_verdict(records, "k1", ZERO)
+    packet = _packet(records)
+    packet_path = tmp_path / "ruling_packet.json"
+    packet_path.write_text(packet.to_json(), encoding="utf-8")
+    _store_v3_at_t4_and_v5_at_t2(records, packet, tmp_path)
+
+    again = tmp_path / "again"
+    _write_page_doc(again, "doc1", value=value, version=None, rev=rev, ruled_at=ruled_at)
+    code = _run_cli(
+        ["--packet", str(packet_path), str(again),
+         "--records-dir", str(records), "--page-url", PAGE_URL]
+    )
+
+    assert code == 0
+
+
+def _incoming(doc_version: int, ruled_at: str, rewrite: str | None) -> OwnerRuling:
+    return OwnerRuling(
+        item_id="feat|k1", answer={}, rewrite=rewrite, viewer_id=None, ruled_at=ruled_at,
+        doc_version=doc_version, source_path="",
+    )
+
+
+def _stored(version: int, ruled_at: str, label: bool, rewrite: str | None = None) -> dict[str, Any]:
+    return {"ruling_doc_version": version, "ruled_at": ruled_at, "label": label, "owner_rewrite": rewrite}
+
+
+@pytest.mark.parametrize(
+    ("version", "ruled_at", "label", "rewrite", "conflict"),
+    [
+        (3, T4, True, None, False),  # the stored version 3 again
+        (4, T4, True, None, True),  # another version
+        (3, T3, True, None, True),  # another time
+        (3, T4, False, None, True),  # another label
+        (3, T4, True, "y", True),  # another rewrite
+    ],
+)
+def test_only_an_exact_copy_of_a_stored_ruling_is_exempt(
+    version: int, ruled_at: str, label: bool, rewrite: str | None, conflict: bool
+) -> None:
+    stored = [_stored(3, T4, True), _stored(5, T2, True, "x")]
+    ruling = _incoming(doc_version=version, ruled_at=ruled_at, rewrite=rewrite)
+    assert _is_conflict(ruling, label, stored) is conflict
+
+
+def test_equal_highest_versions_compare_with_the_latest_of_them() -> None:
+    stored = [_stored(3, T4, False), _stored(5, T1, True), _stored(5, T3, True)]
+    ruling = _incoming(doc_version=4, ruled_at=T2, rewrite=None)
+    assert _is_conflict(ruling, False, stored) is False

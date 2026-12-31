@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import shutil
 import subprocess
 import warnings
@@ -29,13 +30,14 @@ def _init_repo(path):
     return path
 
 
-def _make_verified_tree(tmp_path):
+def _make_verified_tree(tmp_path, tracked_extra=0):
     """Create a git repo with a verified tree manifest, suitable for testing.
 
     Returns (remote, head_sha) where:
     - repo is the original git repo (with .git)
     - remote is a copy of the repo without .git, containing a PROVENANCE_FILENAME sidecar
     - head_sha is the commit SHA
+    - tracked_extra adds that many tracked files, src/pkg/m0.py onward
     """
     # Create the primary repo
     repo_path = tmp_path / "repo"
@@ -46,6 +48,8 @@ def _make_verified_tree(tmp_path):
     (repo / "src").mkdir()
     (repo / "src" / "pkg").mkdir()
     (repo / "src" / "pkg" / "a.py").write_text("print('hello')\n")
+    for i in range(tracked_extra):
+        (repo / "src" / "pkg" / f"m{i}.py").write_text(f"# {i}\n")
     (repo / "scripts").mkdir()
     (repo / "scripts" / "run.py").write_text("#!/usr/bin/env python3\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
@@ -964,3 +968,79 @@ class TestVerificationGating:
         assert state.code_verified is True
         # One source says dirty → result is dirty
         assert state.dirty is True
+
+
+class TestWithheldWarningSamples:
+    """The one-line withheld warning names up to three paths for each non-zero count."""
+
+    @staticmethod
+    def _reason(remote) -> str:
+        from cisternal.provenance import channels
+        channels._WARNED.clear()
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            state = capture_git_state(remote)
+        assert state.code_verified is False
+        found = [str(x.message) for x in w if "withheld its git sha" in str(x.message)]
+        assert len(found) == 1, found
+        msg = found[0]
+        assert "\n" not in msg
+        return msg.split("withheld its git sha: ", 1)[1].split(". Re-sync", 1)[0]
+
+    @pytest.mark.parametrize("kind", ["mismatched", "missing", "extra"])
+    @pytest.mark.parametrize("n", [1, 3, 5])
+    def test_each_kind_names_at_most_three(self, tmp_path, kind, n):
+        remote, _ = _make_verified_tree(tmp_path, tracked_extra=6)
+        tracked = [f"src/pkg/m{i}.py" for i in range(6)]
+        if kind == "mismatched":
+            for rel in tracked[:n]:
+                (remote / rel).write_text("changed\n")
+            allowed = set(tracked)
+        elif kind == "missing":
+            for rel in tracked[:n]:
+                (remote / rel).unlink()
+            allowed = set(tracked)
+        else:
+            allowed = {f"src/pkg/x{i}.py" for i in range(n)}
+            for rel in sorted(allowed):
+                (remote / rel).write_text("# extra\n")
+
+        reason = self._reason(remote)
+        m = re.search(rf"(\d+) {kind}(?: \(([^()]*)\))?", reason)
+        assert m, reason
+        assert int(m.group(1)) == n
+        parts = m.group(2).split(", ") if m.group(2) else []
+        names = [p for p in parts if not p.startswith("+")]
+        assert len(names) == min(n, 3)
+        assert set(names) <= allowed
+        if n > 3:
+            assert parts[-1] == f"+{n - 3} more"
+        else:
+            assert "more" not in reason
+
+    def test_zero_counts_get_no_parentheses(self, tmp_path):
+        remote, _ = _make_verified_tree(tmp_path)
+        (remote / "src" / "pkg" / "a.py").write_text("changed\n")
+        reason = self._reason(remote)
+        assert reason == "1 mismatched (src/pkg/a.py), 0 missing, 0 extra"
+
+    def test_path_with_newline_is_shown_with_repr(self, tmp_path):
+        remote, _ = _make_verified_tree(tmp_path)
+        (remote / "src" / "bad\nname.py").write_text("# extra\n")
+        reason = self._reason(remote)
+        assert "1 extra ('src/bad\\nname.py')" in reason
+
+    def test_skipped_entries_name_three_and_count_the_rest(self, tmp_path):
+        remote, _ = _make_verified_tree(tmp_path)
+        sidecar = remote / PROVENANCE_FILENAME
+        data = json.loads(sidecar.read_text())
+        data["tree_manifest"]["skipped"] = ["p1", "p2", "p3", "p4"]
+        sidecar.write_text(json.dumps(data))
+        reason = self._reason(remote)
+        assert "4 skipped (p1, p2, p3, +1 more)" in reason
+
+    def test_a_very_long_path_is_shortened(self):
+        from cisternal.provenance.channels import _sampled
+
+        assert _sampled("extra", ["d/" + "a" * 5000]) == "1 extra (d/" + "a" * 198 + "...)"
+        assert _sampled("extra", ["a" * 200]) == "1 extra (" + "a" * 200 + ")"

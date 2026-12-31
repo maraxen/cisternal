@@ -29,7 +29,7 @@ Goals
 - G1. One ruling flow shared by every shadow feature, owned by cisternal; projects plug in adapters.
 - G2. Works when the agent runs on a remote with no browser; the owner needs only a phone or laptop.
 - G3. A ruling enters a store as `owner_confirmed` only through one checked import path.
-- G4. Probes (unflagged, randomly sampled items) are first in line, since they are the only recall evidence.
+- G4. Probes (unflagged, randomly sampled items) are the only recall evidence. They are selected before findings, so a cap or SVG budget never drops one first. They sit among the findings at positions derived from their ids, so position does not reveal them (owner decision 261230; some probes go unanswered when a session stops partway).
 - G5. Offline fallback (B) built from the same packet and importer.
 
 Non-goals (MVP)
@@ -103,7 +103,7 @@ The owner chose A with B as fallback for the MVP (261124).
 }
 ```
 
-- Order: probes first, then findings, each in the adapter's order. A cap (default 40) per packet.
+- Order: findings in the adapter's order; probes in slots spread evenly over the packet, derived from a sha256 of the item ids, so the same items always give the same order (owner decision 261230, replacing probes first). Selection under the cap and the SVG budget still takes probes ahead of findings, so neither drops a probe before a finding. A cap (default 40) per packet.
 - `image_svg` (fig adapter): the adapter embeds the verdict's rendered SVG after an allowlist
   sanitize (no script, no foreignObject, no external hrefs); per item at most 300 KB, packet total at
   most 8 MB (under the 16 MB page cap). An oversize item is left out of the page packet and listed as
@@ -233,6 +233,9 @@ the page path or `--confirm-owner`).
 Owner (261124): approach A with B fallback; hook guard counts as owner attestation, S1 gates the
 build; page rulings are `owner_confirmed` for the prose rubric too (rubric spec amended).
 
+Owner (261230): probes are mixed among the findings instead of placed first (G4, §5.1). The owner
+accepts that some probes go unanswered when a session stops partway through a packet.
+
 Calls made by the designer (owner to check):
 - Reserved collection name `cisternal_rulings` instead of a per-machine registry of ruling pages.
 - `viewer_id` is audit only, not attestation.
@@ -240,7 +243,7 @@ Calls made by the designer (owner to check):
 - "Imported" means read back after a drain.
 
 - MVP adapters: maraxiom prose rubric and maraxiom fig_* only; bathos Bearings and praxia d3f later.
-- Packet cap 40 items, probes first.
+- Packet cap 40 items; probes are selected first and then mixed among the findings (owner decision 261230).
 - Import refuses host/store mismatch by default.
 - Agent may run path A import; path B needs owner `--confirm-owner`.
 - Close-out hook via a cisternal `closing-session` skill.

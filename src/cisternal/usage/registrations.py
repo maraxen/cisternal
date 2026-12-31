@@ -47,7 +47,12 @@ def _read_json_file(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            # An empty file registers nothing; that is not worth a warning.
+            _log.debug("Empty JSON file at %s", path)
+            return {}
+        data = json.loads(text)
         return data if isinstance(data, dict) else {}
     except Exception as exc:
         _log.warning("Failed to read JSON from %s: %s", path, exc)
