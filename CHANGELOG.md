@@ -11,6 +11,7 @@ that ships them; unreleased work sits under "Unreleased".
 
 - **Withheld provenance names its paths (debt 3957).** When a sidecar's sha is withheld, the warning names up to three paths for each non-zero count of mismatched, missing and extra files, and for skipped entries, e.g. `2 mismatched (a.py, b.py), 0 missing, 300 extra (out/1, out/2, out/3, +297 more)`. A path with a newline or control character is shown with its repr so the warning stays on one line. The counts and their order are unchanged.
 - **No warning for an empty `.mcp.json` (debt 3624).** A registration file that is empty or only whitespace is read as having no registrations and logs at DEBUG. A malformed file still logs a warning.
+- **A conflict when versions and dates disagree (debt 4674).** A ruling that is not imported is now reported as a conflict (exit 1) when it is later than the stored answer with the highest `ruling_doc_version`, and would change it, as well as when it is later than the latest-dated stored answer. Importing a stored ruling again is still skipped. What is written does not change.
 
 ## 0.3.0 (2026-12-30)
 
