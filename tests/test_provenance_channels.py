@@ -1038,3 +1038,9 @@ class TestWithheldWarningSamples:
         sidecar.write_text(json.dumps(data))
         reason = self._reason(remote)
         assert "4 skipped (p1, p2, p3, +1 more)" in reason
+
+    def test_a_very_long_path_is_shortened(self):
+        from cisternal.provenance.channels import _sampled
+
+        assert _sampled("extra", ["d/" + "a" * 5000]) == "1 extra (d/" + "a" * 198 + "...)"
+        assert _sampled("extra", ["a" * 200]) == "1 extra (" + "a" * 200 + ")"

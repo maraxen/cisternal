@@ -381,18 +381,20 @@ def _record_says_clean(value: object) -> bool:
 
 
 _SAMPLE_LIMIT = 3
+_SAMPLE_PATH_CHARS = 200
 
 
 def _sampled(label: str, paths: Sequence[str]) -> str:
     """Format a count with up to three sample paths, e.g. "2 mismatched (a.py, b.py)".
 
     A path that is not printable (a newline or control character) is shown with repr so
-    the warning stays on one line. A zero count gets no parentheses.
+    the warning stays on one line; a very long path keeps its start. A zero count gets no parentheses.
     """
     count = len(paths)
     if count == 0:
         return f"0 {label}"
-    shown = ", ".join(p if p.isprintable() else repr(p) for p in paths[:_SAMPLE_LIMIT])
+    names = [p if p.isprintable() else repr(p) for p in paths[:_SAMPLE_LIMIT]]
+    shown = ", ".join(n if len(n) <= _SAMPLE_PATH_CHARS else n[:_SAMPLE_PATH_CHARS] + "..." for n in names)
     if count > _SAMPLE_LIMIT:
         shown += f", +{count - _SAMPLE_LIMIT} more"
     return f"{count} {label} ({shown})"

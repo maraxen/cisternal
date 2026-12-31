@@ -19,6 +19,7 @@ import cisternal.shadow.ruling.adapters as adapters_mod
 import cisternal.shadow.cli as cli_mod
 import cisternal.shadow.ruling.importer as importer_mod
 import cisternal.shadow.ruling.records_adapter as records_mod
+from cisternal.shadow.ruling.records_adapter import _is_conflict
 from cisternal.cli import app
 from cisternal.shadow.resolution import ResolutionError
 from cisternal.shadow.ruling.adapters import OwnerRuling
@@ -1515,7 +1516,7 @@ def test_conflict_cli_exits_1_and_names_the_item(
     err = capsys.readouterr().err
     assert "feat|k1" in err
     assert "kept" in err
-    assert "higher rev" in err
+    assert "rev is higher" in err
     assert [lab["label"] for lab in _labels(records)] == [True]
 
 
@@ -1655,7 +1656,7 @@ def test_sheet_only_conflict_cli_gives_sheet_advice(
     assert "doc_version" in err
     assert "higher" in err
     assert "on the page" not in err
-    assert "higher rev" not in err
+    assert "rev is higher" not in err
     assert [lab["label"] for lab in _labels(records)] == [True]
 
 
@@ -1726,7 +1727,7 @@ def test_page_item_conflict_keeps_page_wording(
     assert code == 1
     err = capsys.readouterr().err
     assert "feat|k1" in err
-    assert "higher rev" in err
+    assert "rev is higher" in err
     assert "labels.json" not in err
 
 
@@ -1857,3 +1858,38 @@ def test_importing_a_stored_ruling_again_exits_0_from_cli(
     )
 
     assert code == 0
+
+
+def _incoming(doc_version: int, ruled_at: str, rewrite: str | None) -> OwnerRuling:
+    return OwnerRuling(
+        item_id="feat|k1", answer={}, rewrite=rewrite, viewer_id=None, ruled_at=ruled_at,
+        doc_version=doc_version, source_path="",
+    )
+
+
+def _stored(version: int, ruled_at: str, label: bool, rewrite: str | None = None) -> dict[str, Any]:
+    return {"ruling_doc_version": version, "ruled_at": ruled_at, "label": label, "owner_rewrite": rewrite}
+
+
+@pytest.mark.parametrize(
+    ("version", "ruled_at", "label", "rewrite", "conflict"),
+    [
+        (3, T4, True, None, False),  # the stored version 3 again
+        (4, T4, True, None, True),  # another version
+        (3, T3, True, None, True),  # another time
+        (3, T4, False, None, True),  # another label
+        (3, T4, True, "y", True),  # another rewrite
+    ],
+)
+def test_only_an_exact_copy_of_a_stored_ruling_is_exempt(
+    version: int, ruled_at: str, label: bool, rewrite: str | None, conflict: bool
+) -> None:
+    stored = [_stored(3, T4, True), _stored(5, T2, True, "x")]
+    ruling = _incoming(doc_version=version, ruled_at=ruled_at, rewrite=rewrite)
+    assert _is_conflict(ruling, label, stored) is conflict
+
+
+def test_equal_highest_versions_compare_with_the_latest_of_them() -> None:
+    stored = [_stored(3, T4, False), _stored(5, T1, True), _stored(5, T3, True)]
+    ruling = _incoming(doc_version=4, ruled_at=T2, rewrite=None)
+    assert _is_conflict(ruling, False, stored) is False

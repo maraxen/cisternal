@@ -92,19 +92,37 @@ def test_findings_keep_their_order_and_probes_fall_among_them() -> None:
     assert not all(it.is_probe for it in packet.items[:4])
 
 
-def test_probes_land_in_every_region_over_many_sets() -> None:
-    positions: list[float] = []
-    for s in range(60):
-        findings = [_item(s * 100 + i) for i in range(30)]
-        probes = [_item(s * 100 + 50 + i, probe=True) for i in range(4)]
-        packet = build_packet(findings + probes, ORIGIN)
-        n = len(packet.items)
-        positions += [
-            idx / (n - 1) for idx, it in enumerate(packet.items) if it.is_probe
-        ]
-    assert any(p < 1 / 3 for p in positions)
-    assert any(1 / 3 <= p < 2 / 3 for p in positions)
-    assert any(p >= 2 / 3 for p in positions)
+@pytest.mark.parametrize(("n_findings", "n_probes"), [(30, 4), (10, 10), (1, 4)])
+def test_every_slot_is_equally_likely_to_hold_a_probe(n_findings: int, n_probes: int) -> None:
+    """Also when probes outnumber findings. The ids are fixed, so this cannot flake."""
+    sets = 1500
+    n = n_findings + n_probes
+    counts = [0] * n
+    for s in range(sets):
+        items = [_item(s * 100 + i) for i in range(n_findings)]
+        items += [_item(s * 100 + 50 + i, probe=True) for i in range(n_probes)]
+        for slot, item in enumerate(build_packet(items, ORIGIN).items):
+            counts[slot] += item.is_probe
+    fair = n_probes / n
+    assert max(abs(c / sets - fair) for c in counts) < 0.05
+
+
+def test_order_is_the_same_in_every_process() -> None:
+    """Pinned: an order built on hash() would change from run to run."""
+    items = [_item(i) for i in range(6)] + [_item(100 + i, probe=True) for i in range(3)]
+    assert [i.removeprefix("feat|") for i in _order(build_packet(items, ORIGIN))] == [
+        "k0", "k102", "k1", "k2", "k3", "k100", "k4", "k101", "k5",
+    ]
+
+
+def test_items_that_share_an_id_are_all_kept() -> None:
+    bad = {"text": "moved", "image_svg": "<svg><not-closed"}
+    items = [_item(1, show={"text": "a"}), _item(1, show={"text": "b"}), _item(1, show=bad)]
+    items.append(_item(1, probe=True, show={"text": "probe"}))
+    packet = build_packet(items, ORIGIN)
+    assert sorted(it.show["text"] for it in packet.items) == ["a", "b", "probe"]
+    assert [it.show["text"] for it in packet.sheet_items] == ["moved"]
+    assert packet.sheet_only == ["feat|k1"]
 
 
 def test_sheet_only_follows_the_same_order_as_the_packet() -> None:

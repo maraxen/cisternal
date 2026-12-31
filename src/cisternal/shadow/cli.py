@@ -670,7 +670,7 @@ def shadow_import_labels(
     sheet_only_ids = {item.item_id for item in packet_obj.sheet_items} - page_ids
     for item_id in report.conflicts:
         head = (
-            f"conflict: {item_id} has a newer owner answer that would change the stored one; "
+            f"conflict: {item_id} has an owner answer that is newer than a stored one and would change it; "
             "the stored answer was kept and nothing was written. "
         )
         if item_id in sheet_only_ids:
@@ -681,6 +681,6 @@ def shadow_import_labels(
                 "(1 if it has none) and import again to settle it."
             )
         else:
-            advice = "Rule the item again on the page (a higher rev) to settle it."
+            advice = "Rule the item again on the page until its rev is higher than every stored one, then import again to settle it."
         print(head + advice, file=sys.stderr)
     raise SystemExit(1 if report.refused or report.not_written or report.conflicts else 0)

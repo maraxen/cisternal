@@ -103,7 +103,7 @@ The owner chose A with B as fallback for the MVP (261124).
 }
 ```
 
-- Order: findings in the adapter's order; each probe at a position derived from a sha256 of its item id, so the same items always give the same order (owner decision 261230, replacing probes first). Selection under the cap and the SVG budget still takes probes ahead of findings, so neither drops a probe before a finding. A cap (default 40) per packet.
+- Order: findings in the adapter's order; probes in slots spread evenly over the packet, derived from a sha256 of the item ids, so the same items always give the same order (owner decision 261230, replacing probes first). Selection under the cap and the SVG budget still takes probes ahead of findings, so neither drops a probe before a finding. A cap (default 40) per packet.
 - `image_svg` (fig adapter): the adapter embeds the verdict's rendered SVG after an allowlist
   sanitize (no script, no foreignObject, no external hrefs); per item at most 300 KB, packet total at
   most 8 MB (under the 16 MB page cap). An oversize item is left out of the page packet and listed as
