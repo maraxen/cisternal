@@ -496,6 +496,11 @@ def export(
         raise SystemExit(2)
 
     files = emitter.emit(bundle)
+    if surface == "jcode":
+        from cisternal.export.jcode import jcode_skips  # noqa: PLC0415
+
+        for line in jcode_skips(bundle):
+            print(line)
     result = write_bundle(files, out, dry_run=dry_run)
 
     if dry_run:

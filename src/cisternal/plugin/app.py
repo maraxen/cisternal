@@ -920,6 +920,11 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
             _fail(exc)
         if surface == "antigravity":
             _report_antigravity_skips(bundle)
+        if surface == "jcode":
+            from cisternal.export.jcode import jcode_skips  # noqa: PLC0415
+
+            for line in jcode_skips(bundle):
+                print(line)
         for path, sha256 in result.files:
             print(f"{path}  {sha256}" if dry_run else path)
         if not dry_run:
