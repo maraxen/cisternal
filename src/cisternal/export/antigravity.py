@@ -42,7 +42,11 @@ Output files (non-rust-parity mode):
         ``{"mcpServers": {name: {"command": <first token>, "args": [...rest], "env": {...}}}}``
         — command is split into a bare string plus an args array, unlike
         Claude's ``{"command": [...]}`` array-only shape. ``env`` is present
-        only when non-empty.
+        only when non-empty. An entry whose value is exactly its own
+        placeholder (``KEY = "${KEY}"``) is left out, because the server
+        inherits KEY and agy would pass the literal text (debt 3417). A
+        renamed or embedded placeholder is kept and printed by name by
+        ``antigravity_env_notes``. Literal values are unchanged.
 
 ``agents/<name>.md`` (debt 2954)
     One per ``bundle.agents`` entry with a body and a description. Frontmatter
@@ -88,6 +92,7 @@ commits its own rewrite and regenerates conformance goldens.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import PurePosixPath
 
 from cisternal.assets.bundle import AgentAsset, AssetBundle
@@ -99,6 +104,7 @@ from cisternal.export.hooks import build_antigravity_hooks, hooks_for_surface
 _PLUGIN_JSON_PATH = "plugin.json"
 _HOOKS_JSON_PATH = "hooks.json"
 _MCP_JSON_PATH = "mcp_config.json"
+_PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
 
 # Source tool name -> agy agent tool name. Empty on purpose: no source in the
 # installed agy lists the names its agent ``tools`` field accepts, and an
@@ -130,6 +136,36 @@ def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
                     )
                 )
     return skips
+
+
+def _inherited_placeholder(key: str, value: str) -> bool:
+    """True for an env entry whose value is exactly its own placeholder, ``KEY = "${KEY}"``.
+
+    The server inherits KEY from the environment, so the entry would only
+    shadow it: agy would pass the literal text ``${KEY}``.
+    """
+    return value == "${" + key + "}"
+
+
+def antigravity_env_notes(bundle: AssetBundle) -> list[str]:
+    """One line per MCP env entry that keeps placeholder text (debt 3417).
+
+    A placeholder that is renamed or embedded in other text cannot work by
+    inheritance, so the export keeps it as written. Only the placeholder names
+    are printed, never the whole value.
+    """
+    notes: list[str] = []
+    for srv in bundle.mcp_servers:
+        for key, value in srv.env:
+            if _inherited_placeholder(key, value):
+                continue
+            names = _PLACEHOLDER.findall(value)
+            if names:
+                notes.append(
+                    f"MCP server {srv.name!r}: env {key!r} keeps placeholder(s) "
+                    f"{', '.join(names)}; agy passes placeholder text as a literal value"
+                )
+    return notes
 
 
 def _agent_markdown(agent: AgentAsset) -> str:
@@ -217,8 +253,13 @@ class AntigravityEmitter(Emitter):
                 }
                 if len(command) > 1:
                     server_obj["args"] = command[1:]
-                if srv.env:
-                    server_obj["env"] = dict(srv.env)
+                env = {
+                    key: value
+                    for key, value in srv.env
+                    if not _inherited_placeholder(key, value)
+                }
+                if env:
+                    server_obj["env"] = env
                 mcp_servers[srv.name] = server_obj
             files[_MCP_JSON_PATH] = json.dumps(
                 {"mcpServers": mcp_servers},

@@ -174,6 +174,57 @@ def test_antigravity_mcp_env_passthrough() -> None:
     assert server["env"] == {"FOO": "bar", "BAZ": "qux"}
 
 
+def _env_server(env: tuple[tuple[str, str], ...]) -> dict[str, object]:
+    from cisternal.assets.bundle import AssetBundle, BundleMetadata, McpAsset
+
+    bundle = AssetBundle(
+        metadata=BundleMetadata(name="p", version="1.0.0"),
+        mcp_servers=(McpAsset(name="srv", command=("run",), env=env),),
+    )
+    return json.loads(AntigravityEmitter().emit(bundle)["mcp_config.json"])["mcpServers"]["srv"]
+
+
+def test_antigravity_drops_exact_self_placeholder() -> None:
+    """debt 3417: KEY = "${KEY}" would pass the literal text, so it is left out."""
+    server = _env_server((("KEY", "${KEY}"), ("LIT", "value")))
+
+    assert server["env"] == {"LIT": "value"}
+
+
+def test_antigravity_keeps_renamed_or_embedded_placeholder() -> None:
+    """debt 3417: a placeholder that cannot work by inheritance is kept, not dropped."""
+    server = _env_server((("KEY", "${OTHER}"), ("TOKEN", "x-${TOKEN}")))
+
+    assert server["env"] == {"KEY": "${OTHER}", "TOKEN": "x-${TOKEN}"}
+
+
+def test_antigravity_env_omitted_when_every_entry_is_inherited() -> None:
+    server = _env_server((("KEY", "${KEY}"),))
+
+    assert "env" not in server
+
+
+def test_antigravity_kept_placeholder_is_reported_by_name(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from cisternal.assets.bundle import AssetBundle, BundleMetadata, McpAsset
+    from cisternal.plugin.app import _report_antigravity_skips
+
+    bundle = AssetBundle(
+        metadata=BundleMetadata(name="p", version="1.0.0"),
+        mcp_servers=(
+            McpAsset(name="srv", command=("run",), env=(("KEY", "${OTHER}"), ("LIT", "v"))),
+        ),
+    )
+
+    _report_antigravity_skips(bundle)
+
+    out = capsys.readouterr().out
+    assert "srv" in out and "KEY" in out
+    assert "OTHER" in out
+    assert "left out" not in out
+
+
 def test_report_prints_one_line_per_skipped_agent(capsys: pytest.CaptureFixture[str]) -> None:
     from cisternal.assets.bundle import AgentAsset, AssetBundle, BundleMetadata
     from cisternal.plugin.app import _report_antigravity_skips

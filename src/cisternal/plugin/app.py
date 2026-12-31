@@ -546,11 +546,16 @@ def _report_antigravity_clashes(bundle: AssetBundle, home: Path) -> None:
 
 
 def _report_antigravity_skips(bundle: AssetBundle) -> None:
-    """Print one line per agent the Antigravity export leaves out, with the reason."""
-    from cisternal.export.antigravity import antigravity_agent_skips  # noqa: PLC0415
+    """Print what the Antigravity export leaves out or keeps as written, one line each."""
+    from cisternal.export.antigravity import (  # noqa: PLC0415
+        antigravity_agent_skips,
+        antigravity_env_notes,
+    )
 
     for agent_name, reason in antigravity_agent_skips(bundle):
         print(f"left out agent {agent_name} (not exported to Antigravity): {reason}")
+    for note in antigravity_env_notes(bundle):
+        print(note)
 
 
 def antigravity_install(
