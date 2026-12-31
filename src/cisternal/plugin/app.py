@@ -511,6 +511,14 @@ def _antigravity_check(name: str, *, agy_bin: str, require_installed: bool) -> N
         )
 
 
+def _report_antigravity_skips(bundle: AssetBundle) -> None:
+    """Print one line per agent the Antigravity export leaves out, with the reason."""
+    from cisternal.export.antigravity import antigravity_agent_skips  # noqa: PLC0415
+
+    for agent_name, reason in antigravity_agent_skips(bundle):
+        print(f"left out agent {agent_name} (not exported to Antigravity): {reason}")
+
+
 def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed: bool) -> None:
     """Install or update in Antigravity via ``agy plugin install <dir>``.
 
@@ -529,6 +537,7 @@ def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed:
 
     name = bundle.metadata.name
     _antigravity_check(name, agy_bin=agy_bin, require_installed=require_installed)
+    _report_antigravity_skips(bundle)
     emitted = AntigravityEmitter().emit(bundle)
     problems = stage_and_smoke_check(emitted, "antigravity")
     if problems:
@@ -709,6 +718,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                     verb = "update" if require_installed else "install (or update)"
                     print(f"bundle: {source.describe()}")
                     print(f"would {verb} {spec.name} in Antigravity via `{agy_bin} plugin install`")
+                    _report_antigravity_skips(bundle)
                 else:
                     from cisternal.plugin.config import (  # noqa: PLC0415
                         CONFIG_KEY,
@@ -861,6 +871,8 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
             result = write_bundle(emitter.emit(bundle), out, dry_run=dry_run)
         except (PluginError, ValueError, OSError) as exc:
             _fail(exc)
+        if surface == "antigravity":
+            _report_antigravity_skips(bundle)
         for path, sha256 in result.files:
             print(f"{path}  {sha256}" if dry_run else path)
         if not dry_run:

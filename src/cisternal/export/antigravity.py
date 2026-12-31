@@ -44,11 +44,22 @@ Output files (non-rust-parity mode):
         Claude's ``{"command": [...]}`` array-only shape. ``env`` is present
         only when non-empty.
 
+``agents/<name>.md`` (debt 2954)
+    One per ``bundle.agents`` entry with a body and a description. Frontmatter
+    carries ``name`` and ``description`` (both JSON-quoted, which is valid YAML),
+    then the body. ``agy`` loads an agent only when those two keys exist, and
+    a ``tools`` value that is not a YAML list makes the loader skip the agent.
+    No ``model`` key is written. An agent with a tool limit is left out, never
+    exported with wider access: no source in the installed agy lists the tool
+    names its ``tools`` field accepts (validator acceptance proves nothing), so
+    ``_AGY_AGENT_TOOLS`` translates no name. See
+    ``.praxia/docs/research/261231_antigravity-agent-tools.md``.
+    ``antigravity_agent_skips`` names each agent left out and why; the install
+    and export commands print those lines.
+
 NOT emitted, intentionally:
-    - ``agents/`` — Antigravity has no file-based agent/subagent registration.
-      Confirmed both by praxia's adapter (a dedicated test asserts agents are
-      never written even when the bundle has them) and by direct testing.
-    - A rules directory — Antigravity rules live outside the plugin system.
+    - A rules directory — Antigravity rules load only from ``rules/*.md`` with
+      a ``trigger`` key, and AssetBundle has no rule asset.
 
 M13.2 resolved two gaps left open by M13.1, deliberately diverging from
 praxia's current WIP reference rather than copying it as-is — flagging both
@@ -79,7 +90,7 @@ from __future__ import annotations
 import json
 from pathlib import PurePosixPath
 
-from cisternal.assets.bundle import AssetBundle
+from cisternal.assets.bundle import AgentAsset, AssetBundle
 from cisternal.export._markdown import format_skill_markdown
 from cisternal.export.antigravity_rust import emit_antigravity_rust_parity
 from cisternal.export.base import Emitter
@@ -88,6 +99,48 @@ from cisternal.export.hooks import build_antigravity_hooks, hooks_for_surface
 _PLUGIN_JSON_PATH = "plugin.json"
 _HOOKS_JSON_PATH = "hooks.json"
 _MCP_JSON_PATH = "mcp_config.json"
+
+# Source tool name -> agy agent tool name. Empty on purpose: no source in the
+# installed agy lists the names its agent ``tools`` field accepts, and an
+# unknown name is accepted silently, so acceptance is no evidence of a limit.
+# Any agent with a tool limit is therefore left out (owner decision B).
+_AGY_AGENT_TOOLS: dict[str, str] = {}
+
+
+def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
+    """Return ``(agent name, reason)`` for each agent the export leaves out.
+
+    Pure and never raises: an agent is left out when it has no body, no
+    description, or a tool limit that has a name not in ``_AGY_AGENT_TOOLS``.
+    """
+    skips: list[tuple[str, str]] = []
+    for agent in bundle.agents:
+        if not agent.body:
+            skips.append((agent.name, "no body"))
+        elif not agent.description:
+            skips.append((agent.name, "no description (agy needs one)"))
+        else:
+            untranslated = [t for t in agent.tools if t not in _AGY_AGENT_TOOLS]
+            if untranslated:
+                skips.append(
+                    (
+                        agent.name,
+                        "tool limit cannot be translated for Antigravity: "
+                        + ", ".join(untranslated),
+                    )
+                )
+    return skips
+
+
+def _agent_markdown(agent: AgentAsset) -> str:
+    body = agent.body if agent.body.endswith("\n") else agent.body + "\n"
+    return (
+        "---\n"
+        f"name: {json.dumps(agent.name)}\n"
+        f"description: {json.dumps(agent.description)}\n"
+        "---\n"
+        f"{body}"
+    )
 
 
 class AntigravityEmitter(Emitter):
@@ -118,9 +171,15 @@ class AntigravityEmitter(Emitter):
 
         plugin_json = {
             "name": bundle.metadata.name,
+            "version": bundle.metadata.version,
             "description": bundle.metadata.description or "",
         }
         files[_PLUGIN_JSON_PATH] = json.dumps(plugin_json, sort_keys=True, indent=2)
+
+        left_out = {name for name, _reason in antigravity_agent_skips(bundle)}
+        for agent in bundle.agents:
+            if agent.name not in left_out:
+                files[f"agents/{agent.name}.md"] = _agent_markdown(agent)
 
         for skill in bundle.skills:
             if skill.body:

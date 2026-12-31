@@ -7,6 +7,10 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+### Added
+
+- **Antigravity exports agents and a version (debt 2954).** Each agent with a body and a description is written to `agents/<name>.md` with `name` and `description`, so agy loads it. `plugin.json` now declares the bundle's `version`, which agy needs to list the plugin. An agent with a tool limit is left out and the install, dry run and export print one line naming it and the reason. agy 1.6.7 does not show which tool names its agent `tools` field accepts, so no limit is translated and every agent with a limit is left out rather than exported with wider access. The export never writes a `model` key. An offline test runs `agy plugin validate` on the export with an empty HOME, and is skipped when agy is missing.
+
 ### Fixed
 
 - **Withheld provenance names its paths (debt 3957).** When a sidecar's sha is withheld, the warning names up to three paths for each non-zero count of mismatched, missing and extra files, and for skipped entries, e.g. `2 mismatched (a.py, b.py), 0 missing, 300 extra (out/1, out/2, out/3, +297 more)`. A path with a newline or control character is shown with its repr so the warning stays on one line, and a very long path is shortened. The counts and their order are unchanged.
