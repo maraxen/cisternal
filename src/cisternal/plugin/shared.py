@@ -409,3 +409,103 @@ that duplicates a published plugin; add `--prune-shadowed` to move them into
   (`claude mcp list`) — installing would otherwise create a confusing
   plugin-namespaced duplicate.
 """
+
+
+# ---------------------------------------------------------------------------
+# Antigravity name clashes (debt 3722)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class AgyClash:
+    """A name the bundle shares with an entry already in the Antigravity home."""
+
+    kind: str  # "mcp", "agent" or "skill"
+    name: str
+    where: str  # the file or directory that already holds the entry
+
+
+@dataclass(frozen=True, slots=True)
+class AgyClashReport:
+    """What a bundle shares with an Antigravity home. Built by reading only."""
+
+    mcp: tuple[AgyClash, ...] = ()  # a duplicate MCP name refuses the install
+    other: tuple[AgyClash, ...] = ()  # skills and agents are reported only
+    unknown: tuple[str, ...] = ()  # files that could not be read: not checked
+
+
+def _agy_mcp_names(path: Path, unknown: list[str]) -> set[str]:
+    """Server names in one ``mcp_config.json``. Absent is empty; unreadable is unknown."""
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        unknown.append(str(path))
+        return set()
+    servers = data.get("mcpServers", {}) if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        unknown.append(str(path))
+        return set()
+    return {str(name) for name in servers}
+
+
+def _agy_dirs(path: Path, unknown: list[str]) -> list[Path]:
+    """Sub-directories of *path*. A directory that cannot be listed is unknown."""
+    if not path.is_dir():
+        return []
+    try:
+        return sorted(p for p in path.iterdir() if p.is_dir())
+    except OSError:
+        unknown.append(str(path))
+        return []
+
+
+def antigravity_clashes(bundle: AssetBundle, home: Path) -> AgyClashReport:
+    """Compare *bundle* with an Antigravity *home* (``~/.gemini`` by default).
+
+    Reads MCP server names from ``config/mcp_config.json`` and from each other
+    installed plugin's ``mcp_config.json``; agent names from other plugins'
+    ``agents/*.md``; skill names from ``config/skills/`` and other plugins'
+    ``skills/``. The bundle's own installed copy (``config/plugins/<name>/``)
+    is skipped, so reinstalling the same plugin is not a clash. Only names are
+    read; env and command values are never returned.
+    """
+    own = bundle.metadata.name
+    config = home / "config"
+    mcp_names = {srv.name for srv in bundle.mcp_servers}
+    agent_names = {agent.name for agent in bundle.agents}
+    skill_names = {skill.name for skill in bundle.skills}
+    unknown: list[str] = []
+    mcp: list[AgyClash] = []
+    other: list[AgyClash] = []
+
+    def check_mcp(path: Path) -> None:
+        for name in sorted(_agy_mcp_names(path, unknown) & mcp_names):
+            mcp.append(AgyClash("mcp", name, str(path)))
+
+    check_mcp(config / "mcp_config.json")
+    for skill_dir in _agy_dirs(config / "skills", unknown):
+        if skill_dir.name in skill_names:
+            other.append(AgyClash("skill", skill_dir.name, str(skill_dir)))
+
+    for plugin_dir in _agy_dirs(config / "plugins", unknown):
+        if plugin_dir.name == own:
+            continue
+        check_mcp(plugin_dir / "mcp_config.json")
+        agents_dir = plugin_dir / "agents"
+        if agents_dir.is_dir():
+            try:
+                agent_files = sorted(agents_dir.glob("*.md"))
+            except OSError:
+                unknown.append(str(agents_dir))
+                agent_files = []
+            for agent_file in agent_files:
+                if agent_file.stem in agent_names:
+                    other.append(AgyClash("agent", agent_file.stem, str(agent_file)))
+        for skill_dir in _agy_dirs(plugin_dir / "skills", unknown):
+            if skill_dir.name in skill_names:
+                other.append(AgyClash("skill", skill_dir.name, str(skill_dir)))
+
+    return AgyClashReport(mcp=tuple(mcp), other=tuple(other), unknown=tuple(unknown))
+

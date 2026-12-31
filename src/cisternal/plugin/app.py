@@ -511,6 +511,40 @@ def _antigravity_check(name: str, *, agy_bin: str, require_installed: bool) -> N
         )
 
 
+def _agy_home() -> Path:
+    """The Antigravity home that agy reads: ``~/.gemini``."""
+    return Path.home() / ".gemini"
+
+
+def _report_antigravity_clashes(bundle: AssetBundle, home: Path) -> None:
+    """Print what the bundle shares with the Antigravity home; refuse on a duplicate MCP name.
+
+    Called by the real install and by the dry run, before anything is written,
+    so both print the same findings and exit the same way.
+    """
+    from cisternal.plugin.shared import antigravity_clashes  # noqa: PLC0415
+
+    report = antigravity_clashes(bundle, home)
+    for clash in report.mcp:
+        print(
+            f"refused: MCP server {clash.name!r} is already declared in {clash.where}; "
+            "agy fails to start when two servers share a name. Remove it from that file "
+            "or rename the server in this bundle, then run the install again."
+        )
+    for clash in report.other:
+        print(
+            f"note: {clash.kind} {clash.name!r} is already in {clash.where}; "
+            "the install continues and the plugin's copy is added alongside it"
+        )
+    for path in report.unknown:
+        print(f"unknown: could not read {path}; name clashes in it are not checked")
+    if report.mcp:
+        raise PluginError(
+            f"{len(report.mcp)} duplicate MCP server name(s) in the Antigravity home; "
+            "nothing was written"
+        )
+
+
 def _report_antigravity_skips(bundle: AssetBundle) -> None:
     """Print one line per agent the Antigravity export leaves out, with the reason."""
     from cisternal.export.antigravity import antigravity_agent_skips  # noqa: PLC0415
@@ -519,7 +553,13 @@ def _report_antigravity_skips(bundle: AssetBundle) -> None:
         print(f"left out agent {agent_name} (not exported to Antigravity): {reason}")
 
 
-def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed: bool) -> None:
+def antigravity_install(
+    bundle: AssetBundle,
+    *,
+    agy_bin: str,
+    require_installed: bool,
+    home: Path | None = None,
+) -> None:
     """Install or update in Antigravity via ``agy plugin install <dir>``.
 
     ``agy`` copies the directory into ``~/.gemini/config/plugins/<name>/``,
@@ -537,6 +577,7 @@ def antigravity_install(bundle: AssetBundle, *, agy_bin: str, require_installed:
 
     name = bundle.metadata.name
     _antigravity_check(name, agy_bin=agy_bin, require_installed=require_installed)
+    _report_antigravity_clashes(bundle, home if home is not None else _agy_home())
     _report_antigravity_skips(bundle)
     emitted = AntigravityEmitter().emit(bundle)
     problems = stage_and_smoke_check(emitted, "antigravity")
@@ -714,6 +755,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                     _antigravity_check(
                         bundle.metadata.name, agy_bin=agy_bin, require_installed=require_installed
                     )
+                    _report_antigravity_clashes(bundle, _agy_home())
                     _ensure_sessions_config(bundle, dry_run=True)
                     verb = "update" if require_installed else "install (or update)"
                     print(f"bundle: {source.describe()}")
