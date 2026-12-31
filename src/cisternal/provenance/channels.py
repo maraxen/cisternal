@@ -58,6 +58,7 @@ import os
 import re as _re
 import subprocess as _subprocess
 import warnings as _warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -379,6 +380,24 @@ def _record_says_clean(value: object) -> bool:
     return value is False or value == "0"
 
 
+_SAMPLE_LIMIT = 3
+
+
+def _sampled(label: str, paths: Sequence[str]) -> str:
+    """Format a count with up to three sample paths, e.g. "2 mismatched (a.py, b.py)".
+
+    A path that is not printable (a newline or control character) is shown with repr so
+    the warning stays on one line. A zero count gets no parentheses.
+    """
+    count = len(paths)
+    if count == 0:
+        return f"0 {label}"
+    shown = ", ".join(p if p.isprintable() else repr(p) for p in paths[:_SAMPLE_LIMIT])
+    if count > _SAMPLE_LIMIT:
+        shown += f", +{count - _SAMPLE_LIMIT} more"
+    return f"{count} {label} ({shown})"
+
+
 def _warn_withheld(key: str, reason: str) -> None:
     """Emit a one-time warning per key when a sidecar's sha is withheld.
 
@@ -518,13 +537,14 @@ def _gate(prov: dict, prov_source: str, cwd: Path) -> GitState:
     v = verify_tree(root_dir, manifest, cwd=cwd, dirty_content_id=prov.get("dirty_content_id"))
 
     if not v.verified:
-        mismatches = len(v.mismatched)
-        missing = len(v.missing)
-        extras = len(v.extra_untracked_under_declared_dirs)
-        reason = f"{mismatches} mismatched, {missing} missing, {extras} extra"
+        reason = ", ".join([
+            _sampled("mismatched", v.mismatched),
+            _sampled("missing", v.missing),
+            _sampled("extra", v.extra_untracked_under_declared_dirs),
+        ])
         if manifest.skipped:
             # verify_tree fails closed on any skipped entry; say so rather than "0 / 0 / 0".
-            reason += f", {len(manifest.skipped)} skipped ({', '.join(manifest.skipped[:3])})"
+            reason += ", " + _sampled("skipped", manifest.skipped)
         if v.error:
             reason += f"; {v.error}"
         _warn_withheld(str(root_dir), reason)

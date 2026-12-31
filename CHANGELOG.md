@@ -7,6 +7,10 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+### Fixed
+
+- **Withheld provenance names its paths (debt 3957).** When a sidecar's sha is withheld, the warning names up to three paths for each non-zero count of mismatched, missing and extra files, and for skipped entries, e.g. `2 mismatched (a.py, b.py), 0 missing, 300 extra (out/1, out/2, out/3, +297 more)`. A path with a newline or control character is shown with its repr so the warning stays on one line. The counts and their order are unchanged.
+
 ## 0.3.0 (2026-12-30)
 
 ### Added
