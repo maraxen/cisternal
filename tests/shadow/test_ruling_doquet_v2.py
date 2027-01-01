@@ -189,7 +189,11 @@ def test_tags_without_severities_defaults(tmp_path: Path) -> None:
 
 def test_v2_ruling_keeps_answer_fields(tmp_path: Path) -> None:
     binary = replace(
-        _binary("subj-fields-bin", adapter="example.adapter"),
+        _binary(
+            "subj-fields-bin",
+            adapter="example.adapter",
+            show=_triage_show("subj-fields-bin"),
+        ),
         answer={
             "kind": "binary",
             "positive": "present",
@@ -201,7 +205,11 @@ def test_v2_ruling_keeps_answer_fields(tmp_path: Path) -> None:
         },
     )
     tags = replace(
-        _tags("subj-fields-tags", adapter="example.adapter"),
+        _tags(
+            "subj-fields-tags",
+            adapter="example.adapter",
+            show=_triage_show("subj-fields-tags"),
+        ),
         answer={
             "kind": "tags",
             "tags": ["hype", "jargon"],
@@ -223,6 +231,24 @@ def test_v2_ruling_keeps_answer_fields(tmp_path: Path) -> None:
         assert v2_items[0]["ruling"][key] == binary.answer[key]
     for key in tags_keys:
         assert v2_items[1]["ruling"][key] == tags.answer[key]
+
+
+@pytest.mark.parametrize(
+    "prefill",
+    [{"default_verdicts": {"hype": "mild"}}, {"default_rewrite": "rewrite me"}],
+    ids=["default_verdicts", "default_rewrite"],
+)
+def test_blind_packet_refuses_a_prefilled_answer(
+    tmp_path: Path, prefill: dict[str, Any]
+) -> None:
+    """A blind page must not start with an answer filled in; the error names the adapter."""
+    item = _tags("subj-prefill", adapter="example.adapter", severities=["clear", "mild"])
+    packet = _packet(tmp_path, [replace(item, answer={**item.answer, **prefill})])
+    with pytest.raises(PacketError) as caught:
+        to_ruling_v2(packet)
+    message = str(caught.value)
+    assert "example.adapter" in message
+    assert next(iter(prefill)) in message
 
 
 def test_tags_without_allow_rewrite_keeps_default(tmp_path: Path) -> None:

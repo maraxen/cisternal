@@ -7,6 +7,12 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
+## 0.3.1 (2027-01-01)
+
+### Changed
+
+- **doquet 0.6 and 0.7 are allowed.** The runtime dependency is now `doquet>=0.4.1,<0.8`. doquet 0.7 gives ruling pages a layout for tablets and wide screens, and checks blind packets more strictly. With it, `to_ruling_v2` and the ruling page refuse a blind packet whose answer carries `default_verdicts` or a non-empty `default_rewrite`, because the page would open with that answer selected. They also refuse a forbidden field name that differs only in capitals or separators, such as `suggestedLabel`. The error names the adapter. An adapter that prefills answers must build a triage packet (`show.triage_meta` on every item).
+
 ### Fixed
 
 - **Withheld provenance names its paths (debt 3957).** When a sidecar's sha is withheld, the warning names up to three paths for each non-zero count of mismatched, missing and extra files, and for skipped entries, e.g. `2 mismatched (a.py, b.py), 0 missing, 300 extra (out/1, out/2, out/3, +297 more)`. A path with a newline or control character is shown with its repr so the warning stays on one line, and a very long path is shortened. The counts and their order are unchanged.
