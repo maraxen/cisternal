@@ -688,16 +688,15 @@ def _unread_agent_limits(
 
     frontmatter, _body = _split_frontmatter(text)
     if not frontmatter:
-        # A block the loader could not split off (a byte-order mark or blank
-        # line before it, or no closing delimiter) may still hold a limit.
-        if _FRONTMATTER_RE.match(text) is None and text.lstrip(
-            "\ufeff \t\r\n"
-        ).startswith("---"):
+        # A block the loader could not split off (a blank line or an invisible
+        # character before it, or no closing delimiter) may still hold a limit.
+        visible = "".join(c for c in text if c.isprintable() and not c.isspace())
+        if _FRONTMATTER_RE.match(text) is None and visible.startswith("---"):
             limits.append("unreadable frontmatter")
         return tuple(limits)
     try:
         doc = yaml.safe_load(frontmatter)
-    except (yaml.YAMLError, ValueError, RecursionError):
+    except Exception:  # an odd tag (``!!bool foo``) raises KeyError and the like
         return (*limits, "unreadable frontmatter")
     if doc is None:
         return tuple(limits)

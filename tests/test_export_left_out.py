@@ -75,6 +75,10 @@ LIMITED = {
     "byte-order mark": ("\ufeff" + HEAD + "tools: Read\n---\nBody\n", ""),
     "block never closed": (HEAD + "tools: Read\n", ""),
     "invalid YAML": (HEAD + "tools: [Read\n---\nBody\n", ""),
+    "odd tag": (HEAD + "x: !!bool foo\n---\nBody\n", ""),
+    "odd tag on a harmless key": (HEAD + "color: !!timestamp foo\n---\nBody\n", ""),
+    "zero-width space before the block": ("\u200b" + HEAD + "tools: Read\n---\nBody\n", ""),
+    "no-break space before the block": ("\u00a0" + HEAD + "tools: Read\n---\nBody\n", ""),
     "not a mapping": ("---\n- tools\n---\nBody\n", ""),
     "manifest tools as a string": (HEAD + "---\nBody\n", 'tools = "Read"'),
     "manifest tools empty": (HEAD + "---\nBody\n", "tools = []"),
@@ -157,6 +161,22 @@ def test_a_placeholder_default_is_never_printed() -> None:
 
     assert "OTHER" in note
     assert "hunter2" not in note
+
+
+def test_an_unclosed_placeholder_is_plain_text_and_not_printed() -> None:
+    srv = McpAsset(name="s", command=("x",), env=(("KEY", "pa${hunter2"),))
+    bundle = AssetBundle(metadata=BundleMetadata(name="p", version="1"), mcp_servers=(srv,))
+
+    assert antigravity_env_notes(bundle) == []
+
+
+@pytest.mark.parametrize("char", [chr(0x7F), chr(0xFFFE)])
+def test_an_agent_yaml_cannot_hold_is_named_not_lost(char: str) -> None:
+    agent = AgentAsset(name="a", description=f"d{char}", body="b")
+    bundle = AssetBundle(metadata=BundleMetadata(name="p", version="1"), agents=(agent,))
+
+    assert [name for name, _ in antigravity_agent_skips(bundle)] == ["a"]
+    assert "agents/a.md" not in AntigravityEmitter().emit(bundle)
 
 
 def test_jcode_names_everything_it_leaves_out() -> None:

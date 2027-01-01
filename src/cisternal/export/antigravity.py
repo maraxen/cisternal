@@ -105,7 +105,9 @@ _PLUGIN_JSON_PATH = "plugin.json"
 _HOOKS_JSON_PATH = "hooks.json"
 _MCP_JSON_PATH = "mcp_config.json"
 # The variable name only: the rest of ``${NAME:-default}`` may be a secret.
-_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
+_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}")
+# Characters YAML does not allow as written: agy skips an agent that has one.
+_NOT_YAML = re.compile("[\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
 
 # Source tool name -> agy agent tool name. Empty on purpose: no source in the
 # installed agy lists the names its agent ``tools`` field accepts, and an
@@ -127,6 +129,8 @@ def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
             skips.append((agent.name, "no body"))
         elif not agent.description:
             skips.append((agent.name, "no description (agy needs one)"))
+        elif _NOT_YAML.search(agent.name + agent.description):
+            skips.append((agent.name, "its name or description has a control character"))
         elif agent.unread_limits:
             skips.append(
                 (
