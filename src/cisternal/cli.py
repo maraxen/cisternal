@@ -475,6 +475,7 @@ def export(
     )
 
     # Emit.
+    from cisternal.export.notes import export_notes  # noqa: PLC0415
     from cisternal.export.registry import get_emitter, list_emitter_surfaces  # noqa: PLC0415
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
@@ -496,6 +497,8 @@ def export(
         raise SystemExit(2)
 
     files = emitter.emit(bundle)
+    for line in export_notes(surface, bundle):
+        print(line)
     result = write_bundle(files, out, dry_run=dry_run)
 
     if dry_run:

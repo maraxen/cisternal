@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from cisternal.assets.manifest import ManifestAssetSource
 from cisternal.export.antigravity import AntigravityEmitter
 
@@ -31,6 +33,7 @@ def test_antigravity_emit_manifest_minimal_fixture() -> None:
     plugin = json.loads(files["plugin.json"])
     assert plugin == {
         "name": "fixture-plugin",
+        "version": report.bundle.metadata.version,
         "description": "Minimal manifest for M3.1a tests",
     }
 
@@ -43,8 +46,8 @@ def test_antigravity_emit_manifest_minimal_fixture() -> None:
     assert entry["hooks"] == [{"type": "command", "command": "hooks/pre.sh"}]
 
 
-def test_antigravity_agents_never_emitted() -> None:
-    """Antigravity has no file-based agent registration — agents must never appear."""
+def test_antigravity_agent_without_tool_limit_is_exported() -> None:
+    """An agent with no tool limit is written as agents/<name>.md with name and description."""
     from cisternal.assets.bundle import AgentAsset, AssetBundle, BundleMetadata
 
     bundle = AssetBundle(
@@ -56,7 +59,59 @@ def test_antigravity_agents_never_emitted() -> None:
 
     files = AntigravityEmitter().emit(bundle)
 
+    text = files["agents/agent-x.md"]
+    assert text.startswith('---\nname: agent-x\ndescription: Agent X\n---\n')
+    assert text.endswith("Agent body\n")
+    assert "tools:" not in text
+    assert "model:" not in text
+
+
+def test_antigravity_agent_with_tool_limit_is_left_out() -> None:
+    """A tool limit with no translatable name is never exported with wider access."""
+    from cisternal.assets.bundle import AgentAsset, AssetBundle, BundleMetadata
+    from cisternal.export.antigravity import antigravity_agent_skips
+
+    bundle = AssetBundle(
+        metadata=BundleMetadata(name="p", version="1.0.0"),
+        agents=(
+            AgentAsset(name="reader", description="R", body="b", tools=("Read",)),
+        ),
+    )
+
+    files = AntigravityEmitter().emit(bundle)
+
     assert not any(path.startswith("agents/") for path in files)
+    skips = antigravity_agent_skips(bundle)
+    assert [name for name, _ in skips] == ["reader"]
+    assert "Read" in skips[0][1]
+
+
+def test_antigravity_agent_without_body_or_description_is_left_out() -> None:
+    from cisternal.assets.bundle import AgentAsset, AssetBundle, BundleMetadata
+    from cisternal.export.antigravity import antigravity_agent_skips
+
+    bundle = AssetBundle(
+        metadata=BundleMetadata(name="p", version="1.0.0"),
+        agents=(
+            AgentAsset(name="no-body", description="D", body=""),
+            AgentAsset(name="no-desc", description="", body="b"),
+        ),
+    )
+
+    files = AntigravityEmitter().emit(bundle)
+
+    assert not any(path.startswith("agents/") for path in files)
+    assert set(dict(antigravity_agent_skips(bundle))) == {"no-body", "no-desc"}
+
+
+def test_antigravity_plugin_json_declares_version() -> None:
+    from cisternal.assets.bundle import AssetBundle, BundleMetadata
+
+    bundle = AssetBundle(metadata=BundleMetadata(name="p", version="2.3.4"))
+
+    plugin = json.loads(AntigravityEmitter().emit(bundle)["plugin.json"])
+
+    assert plugin["version"] == "2.3.4"
 
 
 def test_antigravity_mcp_command_args_split() -> None:
@@ -117,6 +172,77 @@ def test_antigravity_mcp_env_passthrough() -> None:
     server = json.loads(files["mcp_config.json"])["mcpServers"]["test-mcp"]
 
     assert server["env"] == {"FOO": "bar", "BAZ": "qux"}
+
+
+def _env_server(env: tuple[tuple[str, str], ...]) -> dict[str, object]:
+    from cisternal.assets.bundle import AssetBundle, BundleMetadata, McpAsset
+
+    bundle = AssetBundle(
+        metadata=BundleMetadata(name="p", version="1.0.0"),
+        mcp_servers=(McpAsset(name="srv", command=("run",), env=env),),
+    )
+    return json.loads(AntigravityEmitter().emit(bundle)["mcp_config.json"])["mcpServers"]["srv"]
+
+
+def test_antigravity_drops_exact_self_placeholder() -> None:
+    """debt 3417: KEY = "${KEY}" would pass the literal text, so it is left out."""
+    server = _env_server((("KEY", "${KEY}"), ("LIT", "value")))
+
+    assert server["env"] == {"LIT": "value"}
+
+
+def test_antigravity_keeps_renamed_or_embedded_placeholder() -> None:
+    """debt 3417: a placeholder that cannot work by inheritance is kept, not dropped."""
+    server = _env_server((("KEY", "${OTHER}"), ("TOKEN", "x-${TOKEN}")))
+
+    assert server["env"] == {"KEY": "${OTHER}", "TOKEN": "x-${TOKEN}"}
+
+
+def test_antigravity_env_omitted_when_every_entry_is_inherited() -> None:
+    server = _env_server((("KEY", "${KEY}"),))
+
+    assert "env" not in server
+
+
+def test_antigravity_kept_placeholder_is_reported_by_name(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from cisternal.assets.bundle import AssetBundle, BundleMetadata, McpAsset
+    from cisternal.plugin.app import _report_export_notes
+
+    bundle = AssetBundle(
+        metadata=BundleMetadata(name="p", version="1.0.0"),
+        mcp_servers=(
+            McpAsset(name="srv", command=("run",), env=(("KEY", "${OTHER}"), ("LIT", "v"))),
+        ),
+    )
+
+    _report_export_notes("antigravity", bundle)
+
+    out = capsys.readouterr().out
+    assert "srv" in out and "KEY" in out
+    assert "OTHER" in out
+    assert "left out" not in out
+
+
+def test_report_prints_one_line_per_skipped_agent(capsys: pytest.CaptureFixture[str]) -> None:
+    from cisternal.assets.bundle import AgentAsset, AssetBundle, BundleMetadata
+    from cisternal.plugin.app import _report_export_notes
+
+    bundle = AssetBundle(
+        metadata=BundleMetadata(name="p", version="1.0.0"),
+        agents=(
+            AgentAsset(name="reader", description="R", body="b", tools=("Read",)),
+            AgentAsset(name="fine", description="F", body="b"),
+        ),
+    )
+
+    _report_export_notes("antigravity", bundle)
+
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("left out agent reader")
+    assert "Read" in lines[0]
 
 
 def test_antigravity_mcp_no_env_key_when_empty() -> None:

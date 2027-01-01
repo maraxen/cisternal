@@ -42,13 +42,28 @@ Output files (non-rust-parity mode):
         ``{"mcpServers": {name: {"command": <first token>, "args": [...rest], "env": {...}}}}``
         — command is split into a bare string plus an args array, unlike
         Claude's ``{"command": [...]}`` array-only shape. ``env`` is present
-        only when non-empty.
+        only when non-empty. An entry whose value is exactly its own
+        placeholder (``KEY = "${KEY}"``) is left out, because the server
+        inherits KEY and agy would pass the literal text (debt 3417). A
+        renamed or embedded placeholder is kept and printed by name by
+        ``antigravity_env_notes``. Literal values are unchanged.
+
+``agents/<name>.md`` (debt 2954)
+    One per ``bundle.agents`` entry with a body and a description. Frontmatter
+    carries ``name`` and ``description`` (quoted when YAML needs it), then the body. ``agy`` loads an agent only when those two keys exist, and
+    a ``tools`` value that is not a YAML list makes the loader skip the agent.
+    No ``model`` key is written. An agent with a tool limit, or with any
+    setting in its source that cisternal does not know, is left out, never
+    exported with wider access: no source in the installed agy lists the tool
+    names its ``tools`` field accepts (validator acceptance proves nothing), so
+    ``_AGY_AGENT_TOOLS`` translates no name. See
+    ``.praxia/docs/research/261231_antigravity-agent-tools.md``.
+    ``antigravity_agent_skips`` names each agent left out and why; the install
+    and export commands print those lines.
 
 NOT emitted, intentionally:
-    - ``agents/`` — Antigravity has no file-based agent/subagent registration.
-      Confirmed both by praxia's adapter (a dedicated test asserts agents are
-      never written even when the bundle has them) and by direct testing.
-    - A rules directory — Antigravity rules live outside the plugin system.
+    - A rules directory — Antigravity rules load only from ``rules/*.md`` with
+      a ``trigger`` key, and AssetBundle has no rule asset.
 
 M13.2 resolved two gaps left open by M13.1, deliberately diverging from
 praxia's current WIP reference rather than copying it as-is — flagging both
@@ -77,10 +92,11 @@ commits its own rewrite and regenerates conformance goldens.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import PurePosixPath
 
-from cisternal.assets.bundle import AssetBundle
-from cisternal.export._markdown import format_skill_markdown
+from cisternal.assets.bundle import AgentAsset, AssetBundle
+from cisternal.export._markdown import _yaml_scalar, format_skill_markdown
 from cisternal.export.antigravity_rust import emit_antigravity_rust_parity
 from cisternal.export.base import Emitter
 from cisternal.export.hooks import build_antigravity_hooks, hooks_for_surface
@@ -88,6 +104,93 @@ from cisternal.export.hooks import build_antigravity_hooks, hooks_for_surface
 _PLUGIN_JSON_PATH = "plugin.json"
 _HOOKS_JSON_PATH = "hooks.json"
 _MCP_JSON_PATH = "mcp_config.json"
+# The variable name only: the rest of ``${NAME:-default}`` may be a secret.
+_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}")
+# Characters YAML does not allow as written: agy skips an agent that has one.
+_NOT_YAML = re.compile("[\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
+
+# Source tool name -> agy agent tool name. Empty on purpose: no source in the
+# installed agy lists the names its agent ``tools`` field accepts, and an
+# unknown name is accepted silently, so acceptance is no evidence of a limit.
+# Any agent with a tool limit is therefore left out (owner decision B).
+_AGY_AGENT_TOOLS: dict[str, str] = {}
+
+
+def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
+    """Return ``(agent name, reason)`` for each agent the export leaves out.
+
+    Pure and never raises: an agent is left out when it has no body, no
+    description, a limit the bundle does not carry (``unread_limits``), or a
+    tool limit that has a name not in ``_AGY_AGENT_TOOLS``.
+    """
+    skips: list[tuple[str, str]] = []
+    for agent in bundle.agents:
+        if not agent.body:
+            skips.append((agent.name, "no body"))
+        elif not agent.description:
+            skips.append((agent.name, "no description (agy needs one)"))
+        elif _NOT_YAML.search(agent.name + agent.description):
+            skips.append((agent.name, "its name or description has a control character"))
+        elif agent.unread_limits:
+            skips.append(
+                (
+                    agent.name,
+                    "its source has settings that may limit it and cannot be carried over: "
+                    + ", ".join(agent.unread_limits),
+                )
+            )
+        else:
+            untranslated = [t for t in agent.tools if t not in _AGY_AGENT_TOOLS]
+            if untranslated:
+                skips.append(
+                    (
+                        agent.name,
+                        "tool limit cannot be translated for Antigravity: "
+                        + ", ".join(untranslated),
+                    )
+                )
+    return skips
+
+
+def _inherited_placeholder(key: str, value: str) -> bool:
+    """True for an env entry whose value is exactly its own placeholder, ``KEY = "${KEY}"``.
+
+    The server inherits KEY from the environment, so the entry would only
+    shadow it: agy would pass the literal text ``${KEY}``.
+    """
+    return value == "${" + key + "}"
+
+
+def antigravity_env_notes(bundle: AssetBundle) -> list[str]:
+    """One line per MCP env entry that keeps placeholder text (debt 3417).
+
+    A placeholder that is renamed or embedded in other text cannot work by
+    inheritance, so the export keeps it as written. Only the placeholder names
+    are printed, never the whole value.
+    """
+    notes: list[str] = []
+    for srv in bundle.mcp_servers:
+        for key, value in srv.env:
+            if _inherited_placeholder(key, value):
+                continue
+            names = _PLACEHOLDER.findall(value)
+            if names:
+                notes.append(
+                    f"MCP server {srv.name!r}: env {key!r} keeps placeholder(s) "
+                    f"{', '.join(names)}; agy passes placeholder text as a literal value"
+                )
+    return notes
+
+
+def _agent_markdown(agent: AgentAsset) -> str:
+    body = agent.body if agent.body.endswith("\n") else agent.body + "\n"
+    return (
+        "---\n"
+        f"name: {_yaml_scalar(agent.name)}\n"
+        f"description: {_yaml_scalar(agent.description)}\n"
+        "---\n"
+        f"{body}"
+    )
 
 
 class AntigravityEmitter(Emitter):
@@ -118,9 +221,15 @@ class AntigravityEmitter(Emitter):
 
         plugin_json = {
             "name": bundle.metadata.name,
+            "version": bundle.metadata.version,
             "description": bundle.metadata.description or "",
         }
         files[_PLUGIN_JSON_PATH] = json.dumps(plugin_json, sort_keys=True, indent=2)
+
+        left_out = {name for name, _reason in antigravity_agent_skips(bundle)}
+        for agent in bundle.agents:
+            if agent.name not in left_out:
+                files[f"agents/{agent.name}.md"] = _agent_markdown(agent)
 
         for skill in bundle.skills:
             if skill.body:
@@ -158,8 +267,13 @@ class AntigravityEmitter(Emitter):
                 }
                 if len(command) > 1:
                     server_obj["args"] = command[1:]
-                if srv.env:
-                    server_obj["env"] = dict(srv.env)
+                env = {
+                    key: value
+                    for key, value in srv.env
+                    if not _inherited_placeholder(key, value)
+                }
+                if env:
+                    server_obj["env"] = env
                 mcp_servers[srv.name] = server_obj
             files[_MCP_JSON_PATH] = json.dumps(
                 {"mcpServers": mcp_servers},

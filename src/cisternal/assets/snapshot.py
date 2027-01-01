@@ -64,6 +64,11 @@ def dumps_snapshot(bundle: AssetBundle) -> str:
         for key, default in _SKILL_LATE_DEFAULTS.items():
             if skill.get(key) in (default, [], ()):
                 skill.pop(key)
+    for agent in data.get("agents", ()):
+        # Kept, even when empty, on an agent that would otherwise read as
+        # unlimited: see _snapshot_agent_limits.
+        if agent.get("tools") and not agent.get("unread_limits"):
+            agent.pop("unread_limits", None)
     # #6859: hook resources are written only when present (snapshots without them stay byte-identical).
     for hook in data.get("hook_specs", ()):
         if not hook.get("resources"):
@@ -73,6 +78,19 @@ def dumps_snapshot(bundle: AssetBundle) -> str:
             data.pop(key)
     doc = {"schema": SNAPSHOT_SCHEMA, "bundle": data}
     return json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def _snapshot_agent_limits(agent: dict[str, Any]) -> tuple[str, ...]:
+    """``unread_limits`` of a stored agent, failing closed for older snapshots.
+
+    A snapshot written before the field existed cannot say whether an agent
+    with no ``tools`` had a limit in its source, so it is not read as unlimited.
+    """
+    if "unread_limits" in agent:
+        return tuple(agent["unread_limits"])
+    if agent.get("tools"):
+        return ()
+    return ("limits not recorded in this snapshot; run `cisternal assets snapshot` again",)
 
 
 def loads_snapshot(text: str) -> AssetBundle:
@@ -147,6 +165,7 @@ def bundle_from_dict(data: dict[str, Any]) -> AssetBundle:
                     tools=tuple(a.get("tools", ())),
                     model=a.get("model"),
                     body=a.get("body", ""),
+                    unread_limits=_snapshot_agent_limits(a),
                 )
                 for a in data.get("agents", ())
             ),

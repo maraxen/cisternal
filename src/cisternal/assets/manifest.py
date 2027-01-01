@@ -7,6 +7,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from cisternal.assets.bundle import (
     AgentAsset,
     AssetBundle,
@@ -276,7 +278,13 @@ def _load_agents(
 
         text = _read_text(root / rel, warnings, f"agent {name!r}")
         if text is None:
-            agents.append(AgentAsset(name=name, tools=tools_from_manifest))
+            agents.append(
+                AgentAsset(
+                    name=name,
+                    tools=tools_from_manifest,
+                    unread_limits=_unread_agent_limits(entry, "", ()),
+                )
+            )
             continue
 
         fm_tools, body = _parse_agent_markdown(text)
@@ -288,6 +296,7 @@ def _load_agents(
                 description=desc or "",
                 tools=tools,
                 body=body,
+                unread_limits=_unread_agent_limits(entry, text, fm_tools),
             )
         )
     return tuple(agents)
@@ -633,6 +642,73 @@ def _split_frontmatter(text: str) -> tuple[str, str]:
     if match is None:
         return "", text
     return match.group(1) or "", text[match.end() :].lstrip("\n")
+
+
+# Agent settings that cannot limit what an agent may do. Every other key is
+# reported as a possible limit: a missed limit would widen an agent's access.
+_HARMLESS_AGENT_KEYS = frozenset(
+    {
+        "name",
+        "description",
+        "model",
+        "color",
+        "effort",
+        "version",
+        "title",
+        "author",
+        "license",
+    }
+)
+
+
+def _is_tool_list(value: object) -> bool:
+    """True for a non-empty list of non-blank strings, the only shape ``tools`` carries."""
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(item, str) and item.strip() for item in value)
+    )
+
+
+def _unread_agent_limits(
+    entry: dict[Any, Any], text: str, fm_tools: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Settings of one agent that may limit it and that ``AgentAsset.tools`` does not carry.
+
+    Fails closed: a key, a shape or a frontmatter block that is not understood
+    counts as a limit. *fm_tools* is what the loader read from the file.
+    """
+    limits: list[str] = []
+    for key, value in entry.items():
+        if key == "tools":
+            if not _is_tool_list(value):
+                limits.append("tools (manifest)")
+        elif key != "path" and norm_key(key) not in _HARMLESS_AGENT_KEYS:
+            limits.append(f"{key} (manifest)")
+
+    frontmatter, _body = _split_frontmatter(text)
+    if not frontmatter:
+        # A block the loader could not split off (a blank line or an invisible
+        # character before it, or no closing delimiter) may still hold a limit.
+        visible = "".join(c for c in text if c.isprintable() and not c.isspace())
+        if _FRONTMATTER_RE.match(text) is None and visible.startswith("---"):
+            limits.append("unreadable frontmatter")
+        return tuple(limits)
+    try:
+        doc = yaml.safe_load(frontmatter)
+    except Exception:  # an odd tag (``!!bool foo``) raises KeyError and the like
+        return (*limits, "unreadable frontmatter")
+    if doc is None:
+        return tuple(limits)
+    if not isinstance(doc, dict):
+        return (*limits, "unreadable frontmatter")
+    for key, value in doc.items():
+        if key == "default_tools":
+            if not _is_tool_list(value) or tuple(value) != fm_tools:
+                limits.append("default_tools")
+        elif not isinstance(key, str) or norm_key(key) not in _HARMLESS_AGENT_KEYS:
+            limits.append(str(key))
+    return tuple(limits)
 
 
 def _parse_agent_markdown(text: str) -> tuple[tuple[str, ...], str]:
