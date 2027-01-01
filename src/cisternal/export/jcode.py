@@ -14,8 +14,8 @@ any of them (checked as strings in jcode 0.81.1), so writing them only
 suggested that jcode reads them. Nothing else is written.
 
 ``jcode_skips`` returns one line for each part of the bundle the export does
-not write (agents, the marketplace, skills with no body, MCP servers with no
-command). The CLI prints those lines, so nothing is left out silently.
+not write (agents, the marketplace, commands, hooks, skills with no body, MCP
+servers that are not started by a command). The CLI prints those lines, so nothing is left out silently.
 
 Purity contract:
     PURE: zero I/O, zero filesystem access, no side effects.
@@ -48,7 +48,7 @@ class JCodeEmitter(Emitter):
                 for resource_path, content in skill.resources:
                     files[f"{_SKILLS_DIR}/{skill.name}/{resource_path}"] = content
 
-        servers = [srv for srv in bundle.mcp_servers if srv.command]
+        servers = [srv for srv in bundle.mcp_servers if _is_stdio(srv)]
         if servers:
             mcp_obj = {"mcpServers": {srv.name: _mcp_server_obj(srv) for srv in servers}}
             files[_MCP_JSON_PATH] = json.dumps(mcp_obj, sort_keys=True, indent=2)
@@ -70,11 +70,23 @@ def jcode_skips(bundle: AssetBundle) -> list[str]:
         if not skill.body:
             lines.append(f"left out skill {skill.name}: no body")
     for srv in bundle.mcp_servers:
-        if not srv.command:
+        if not _is_stdio(srv):
+            why = "it is a URL" if srv.command else "no command"
             lines.append(
-                f"left out MCP server {srv.name}: no command (jcode runs stdio servers only)"
+                f"left out MCP server {srv.name}: {why} (jcode runs stdio servers only)"
             )
+    for command in bundle.commands:
+        lines.append(f"left out command {command.name}: the jcode export writes no commands")
+    for hook in bundle.hook_specs:
+        lines.append(
+            f"left out hook {hook.event} {hook.script}: the jcode export writes no hooks"
+        )
     return lines
+
+
+def _is_stdio(srv: McpAsset) -> bool:
+    """True when the server is started by a command rather than reached by URL."""
+    return bool(srv.command) and not srv.command[0].startswith(("http://", "https://"))
 
 
 def _mcp_server_obj(srv: McpAsset) -> dict[str, object]:

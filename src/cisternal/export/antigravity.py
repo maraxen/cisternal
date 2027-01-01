@@ -50,10 +50,10 @@ Output files (non-rust-parity mode):
 
 ``agents/<name>.md`` (debt 2954)
     One per ``bundle.agents`` entry with a body and a description. Frontmatter
-    carries ``name`` and ``description`` (both JSON-quoted, which is valid YAML),
-    then the body. ``agy`` loads an agent only when those two keys exist, and
+    carries ``name`` and ``description`` (quoted when YAML needs it), then the body. ``agy`` loads an agent only when those two keys exist, and
     a ``tools`` value that is not a YAML list makes the loader skip the agent.
-    No ``model`` key is written. An agent with a tool limit is left out, never
+    No ``model`` key is written. An agent with a tool limit, or with any
+    setting in its source that cisternal does not know, is left out, never
     exported with wider access: no source in the installed agy lists the tool
     names its ``tools`` field accepts (validator acceptance proves nothing), so
     ``_AGY_AGENT_TOOLS`` translates no name. See
@@ -96,7 +96,7 @@ import re
 from pathlib import PurePosixPath
 
 from cisternal.assets.bundle import AgentAsset, AssetBundle
-from cisternal.export._markdown import format_skill_markdown
+from cisternal.export._markdown import _yaml_scalar, format_skill_markdown
 from cisternal.export.antigravity_rust import emit_antigravity_rust_parity
 from cisternal.export.base import Emitter
 from cisternal.export.hooks import build_antigravity_hooks, hooks_for_surface
@@ -104,7 +104,8 @@ from cisternal.export.hooks import build_antigravity_hooks, hooks_for_surface
 _PLUGIN_JSON_PATH = "plugin.json"
 _HOOKS_JSON_PATH = "hooks.json"
 _MCP_JSON_PATH = "mcp_config.json"
-_PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
+# The variable name only: the rest of ``${NAME:-default}`` may be a secret.
+_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
 
 # Source tool name -> agy agent tool name. Empty on purpose: no source in the
 # installed agy lists the names its agent ``tools`` field accepts, and an
@@ -117,7 +118,8 @@ def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
     """Return ``(agent name, reason)`` for each agent the export leaves out.
 
     Pure and never raises: an agent is left out when it has no body, no
-    description, or a tool limit that has a name not in ``_AGY_AGENT_TOOLS``.
+    description, a limit the bundle does not carry (``unread_limits``), or a
+    tool limit that has a name not in ``_AGY_AGENT_TOOLS``.
     """
     skips: list[tuple[str, str]] = []
     for agent in bundle.agents:
@@ -125,6 +127,14 @@ def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
             skips.append((agent.name, "no body"))
         elif not agent.description:
             skips.append((agent.name, "no description (agy needs one)"))
+        elif agent.unread_limits:
+            skips.append(
+                (
+                    agent.name,
+                    "its source has settings that may limit it and cannot be carried over: "
+                    + ", ".join(agent.unread_limits),
+                )
+            )
         else:
             untranslated = [t for t in agent.tools if t not in _AGY_AGENT_TOOLS]
             if untranslated:
@@ -172,8 +182,8 @@ def _agent_markdown(agent: AgentAsset) -> str:
     body = agent.body if agent.body.endswith("\n") else agent.body + "\n"
     return (
         "---\n"
-        f"name: {json.dumps(agent.name)}\n"
-        f"description: {json.dumps(agent.description)}\n"
+        f"name: {_yaml_scalar(agent.name)}\n"
+        f"description: {_yaml_scalar(agent.description)}\n"
         "---\n"
         f"{body}"
     )

@@ -545,17 +545,12 @@ def _report_antigravity_clashes(bundle: AssetBundle, home: Path) -> None:
         )
 
 
-def _report_antigravity_skips(bundle: AssetBundle) -> None:
-    """Print what the Antigravity export leaves out or keeps as written, one line each."""
-    from cisternal.export.antigravity import (  # noqa: PLC0415
-        antigravity_agent_skips,
-        antigravity_env_notes,
-    )
+def _report_export_notes(surface: str, bundle: AssetBundle) -> None:
+    """Print what the *surface* export leaves out or cannot use, one line each."""
+    from cisternal.export.notes import export_notes  # noqa: PLC0415
 
-    for agent_name, reason in antigravity_agent_skips(bundle):
-        print(f"left out agent {agent_name} (not exported to Antigravity): {reason}")
-    for note in antigravity_env_notes(bundle):
-        print(note)
+    for line in export_notes(surface, bundle):
+        print(line)
 
 
 def antigravity_install(
@@ -583,7 +578,7 @@ def antigravity_install(
     name = bundle.metadata.name
     _antigravity_check(name, agy_bin=agy_bin, require_installed=require_installed)
     _report_antigravity_clashes(bundle, home if home is not None else _agy_home())
-    _report_antigravity_skips(bundle)
+    _report_export_notes("antigravity", bundle)
     emitted = AntigravityEmitter().emit(bundle)
     problems = stage_and_smoke_check(emitted, "antigravity")
     if problems:
@@ -765,7 +760,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                     verb = "update" if require_installed else "install (or update)"
                     print(f"bundle: {source.describe()}")
                     print(f"would {verb} {spec.name} in Antigravity via `{agy_bin} plugin install`")
-                    _report_antigravity_skips(bundle)
+                    _report_export_notes("antigravity", bundle)
                 else:
                     from cisternal.plugin.config import (  # noqa: PLC0415
                         CONFIG_KEY,
@@ -918,19 +913,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
             result = write_bundle(emitter.emit(bundle), out, dry_run=dry_run)
         except (PluginError, ValueError, OSError) as exc:
             _fail(exc)
-        if surface == "antigravity":
-            _report_antigravity_skips(bundle)
-        if surface == "jcode":
-            from cisternal.export.jcode import jcode_skips  # noqa: PLC0415
-
-            for line in jcode_skips(bundle):
-                print(line)
-        if surface == "pi":
-            from cisternal.export.pi import pi_mcp_note  # noqa: PLC0415
-
-            note = pi_mcp_note(bundle)
-            if note:
-                print(note)
+        _report_export_notes(surface, bundle)
         for path, sha256 in result.files:
             print(f"{path}  {sha256}" if dry_run else path)
         if not dry_run:

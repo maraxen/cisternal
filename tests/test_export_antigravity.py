@@ -60,7 +60,7 @@ def test_antigravity_agent_without_tool_limit_is_exported() -> None:
     files = AntigravityEmitter().emit(bundle)
 
     text = files["agents/agent-x.md"]
-    assert text.startswith('---\nname: "agent-x"\ndescription: "Agent X"\n---\n')
+    assert text.startswith('---\nname: agent-x\ndescription: Agent X\n---\n')
     assert text.endswith("Agent body\n")
     assert "tools:" not in text
     assert "model:" not in text
@@ -208,7 +208,7 @@ def test_antigravity_kept_placeholder_is_reported_by_name(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from cisternal.assets.bundle import AssetBundle, BundleMetadata, McpAsset
-    from cisternal.plugin.app import _report_antigravity_skips
+    from cisternal.plugin.app import _report_export_notes
 
     bundle = AssetBundle(
         metadata=BundleMetadata(name="p", version="1.0.0"),
@@ -217,7 +217,7 @@ def test_antigravity_kept_placeholder_is_reported_by_name(
         ),
     )
 
-    _report_antigravity_skips(bundle)
+    _report_export_notes("antigravity", bundle)
 
     out = capsys.readouterr().out
     assert "srv" in out and "KEY" in out
@@ -227,7 +227,7 @@ def test_antigravity_kept_placeholder_is_reported_by_name(
 
 def test_report_prints_one_line_per_skipped_agent(capsys: pytest.CaptureFixture[str]) -> None:
     from cisternal.assets.bundle import AgentAsset, AssetBundle, BundleMetadata
-    from cisternal.plugin.app import _report_antigravity_skips
+    from cisternal.plugin.app import _report_export_notes
 
     bundle = AssetBundle(
         metadata=BundleMetadata(name="p", version="1.0.0"),
@@ -237,7 +237,7 @@ def test_report_prints_one_line_per_skipped_agent(capsys: pytest.CaptureFixture[
         ),
     )
 
-    _report_antigravity_skips(bundle)
+    _report_export_notes("antigravity", bundle)
 
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == 1

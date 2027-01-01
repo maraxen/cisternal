@@ -6,7 +6,10 @@
         "description": "Documents validate, inspect, and export CLI usage",
         "model": null,
         "name": "validate-helper",
-        "tools": []
+        "tools": [],
+        "unread_limits": [
+          "tools (manifest)"
+        ]
       }
     ],
     "commands": [],
