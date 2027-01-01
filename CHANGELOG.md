@@ -11,7 +11,16 @@ that ships them; unreleased work sits under "Unreleased".
 
 ### Changed
 
-- **doquet 0.6 and 0.7 are allowed.** The runtime dependency is now `doquet>=0.4.1,<0.8`. doquet 0.7 gives ruling pages a layout for tablets and wide screens, and checks blind packets more strictly. With it, `to_ruling_v2` and the ruling page refuse a blind packet whose answer carries `default_verdicts` or a non-empty `default_rewrite`, because the page would open with that answer selected. They also refuse a forbidden field name that differs only in capitals or separators, such as `suggestedLabel`. The error names the adapter. An adapter that prefills answers must build a triage packet (`show.triage_meta` on every item).
+- **doquet 0.6 and 0.7 are allowed.** The runtime dependency is now `doquet>=0.4.1,<0.8`. doquet 0.7 gives ruling pages a layout for tablets and wide screens. A choice option may carry `detail`, a second line under its label; a blank or non-string `detail` used to be dropped and is now refused.
+
+### Upgrading
+
+With doquet 0.7, `to_ruling_v2` and the ruling page refuse some blind packets that were accepted before. The error names the adapter.
+
+- **Prefilled answers.** `default_verdicts`, or a non-empty `default_rewrite`, is refused, because the page would open with that answer selected. An adapter that prefills answers must build a triage packet (`show.triage_meta` on every item).
+- **More forbidden names.** `predicted_label`, `judge_reason`, `model_verdict`, `prior_verdict`, `suggested_answer`, `suggestion_text` and `agent_suggestion` are refused as keys in card data and in `labels`.
+- **Near misses.** Forbidden names are compared with separators ignored, so `suggestedLabel` and `suggested-label` are refused like `suggested_label`. This also applies to the action names used as keys in `fields_required_for`.
+- **Empty boxes.** On a blind page the quote, reviewed and candidate boxes start empty and are no longer filled from the card data. A blind `flow_lock` or `needs_quote` ruling can therefore be saved with empty boxes. For ack and approve, name the boxes in `fields_required_for` to require them.
 
 ### Fixed
 

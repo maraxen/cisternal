@@ -7,6 +7,7 @@ import json
 import re
 import socket
 from dataclasses import asdict, replace
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -233,6 +234,10 @@ def test_v2_ruling_keeps_answer_fields(tmp_path: Path) -> None:
         assert v2_items[1]["ruling"][key] == tags.answer[key]
 
 
+@pytest.mark.skipif(
+    tuple(int(part) for part in version("doquet").split(".")[:2]) < (0, 7),
+    reason="doquet refuses prefilled blind answers from 0.7",
+)
 @pytest.mark.parametrize(
     "prefill",
     [{"default_verdicts": {"hype": "mild"}}, {"default_rewrite": "rewrite me"}],
