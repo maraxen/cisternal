@@ -184,10 +184,11 @@ class AgentAsset:
     ``permission_mode`` are the source's denial and permission settings.
 
     ``unread_limits`` names settings that may limit the agent and could not be
-    read (a malformed value, unreadable frontmatter, a snapshot written before
-    the field existed). ``reported_settings`` names settings the bundle does not
-    apply but that cannot narrow access on their own (an unknown key, an empty
-    list that was ignored): an exporter prints them and keeps the agent.
+    read (a malformed value, unreadable frontmatter). ``reported_settings``
+    names what the bundle does not apply and cannot call a limit (an unknown
+    key, an empty list that was ignored, a snapshot from before limits were
+    recorded): an exporter prints them and keeps the agent, except Antigravity,
+    which leaves it out.
 
     An exporter that cannot apply a limit leaves the agent out, and says so,
     instead of exporting it with wider access.

@@ -406,6 +406,21 @@ def test_an_older_snapshot_with_a_limit_stays_left_out_for_claude() -> None:
     assert _agent_files("claude", _emit("claude", _bundle(loaded))) == []
 
 
+@pytest.mark.parametrize("surface", ["claude", "copilot", "cursor", "opencode", "pi"])
+def test_a_snapshot_from_before_limits_keeps_its_agents_and_says_so(surface: str) -> None:
+    """An upgrade must not make agents vanish from surfaces that always had them."""
+    agent = AgentAsset(name="fx-agent", description="d", body="Body\n")
+    doc = json.loads(dumps_snapshot(_bundle(agent)))
+    for stored in doc["bundle"]["agents"]:
+        del stored["unread_limits"]  # as written before the field existed
+
+    old = loads_snapshot(json.dumps(doc))
+
+    assert _emit(surface, old) == _emit(surface, _bundle(agent))
+    assert [n for n in export_notes(surface, old) if "assets snapshot" in n]
+    assert [name for name, _ in antigravity_agent_skips(old)] == ["fx-agent"]
+
+
 # --- what the commands print: once per run ----------------------------------
 
 PERMISSION_LEFT_OUT = "left out agent fx-agent (not exported to claude)"
