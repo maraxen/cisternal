@@ -21,6 +21,7 @@ from cisternal.export._markdown import (
     format_command_markdown,
     format_skill_markdown,
 )
+from cisternal.export.agent_limits import carried_agents
 from cisternal.export.base import Emitter
 
 _OPENCODE_SCHEMA = "https://opencode.ai/config.json"
@@ -75,7 +76,7 @@ class OpenCodeEmitter(Emitter):
                 files[f".opencode/skills/{skill.name}/{resource_path}"] = content
                 files[f"skills/{skill.name}/{resource_path}"] = content
 
-        emit_agents = tuple(a for a in bundle.agents if a.body)
+        emit_agents = carried_agents("opencode", bundle)
         for agent in emit_agents:
             files[f".opencode/agents/{agent.name}.md"] = format_agent_markdown(agent)
 

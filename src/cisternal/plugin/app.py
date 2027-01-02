@@ -747,6 +747,9 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                 if claude_only:
                     raise PluginError(f"{', '.join(claude_only)}: Claude Code only, not antigravity")
             bundle, source = load_bundle(spec, manifest=manifest)
+            if surface != "antigravity":
+                # Antigravity prints its own notes in its install and dry-run paths.
+                _report_export_notes(surface, bundle)
             if dry_run:
                 # Update checks run before anything is printed, so a refusal
                 # prints only the error. Install's dry run lists nothing. Hook

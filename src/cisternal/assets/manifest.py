@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -271,32 +272,34 @@ def _load_agents(
         if not name or not rel:
             warnings.append(f"agent entry missing name or path: {entry!r}")
             continue
-        manifest_tools = entry.get("tools")
-        tools_from_manifest: tuple[str, ...] = ()
-        if isinstance(manifest_tools, list) and manifest_tools:
-            tools_from_manifest = tuple(str(t) for t in manifest_tools)
-
         text = _read_text(root / rel, warnings, f"agent {name!r}")
         if text is None:
+            # No body, so the agent is never exported; its manifest settings still show.
+            settings = _read_agent_settings(entry, "")
             agents.append(
                 AgentAsset(
                     name=name,
-                    tools=tools_from_manifest,
-                    unread_limits=_unread_agent_limits(entry, "", ()),
+                    tools=settings.tools,
+                    unread_limits=settings.unread,
+                    reported_settings=settings.reported,
                 )
             )
             continue
 
-        fm_tools, body = _parse_agent_markdown(text)
-        tools = tools_from_manifest if tools_from_manifest else fm_tools
+        _fm, body = _split_frontmatter(text)
+        settings = _read_agent_settings(entry, text)
         desc = str(entry.get("description") or "") or None
         agents.append(
             AgentAsset(
                 name=name,
                 description=desc or "",
-                tools=tools,
+                tools=settings.tools,
                 body=body,
-                unread_limits=_unread_agent_limits(entry, text, fm_tools),
+                unread_limits=settings.unread,
+                no_tools=settings.no_tools,
+                disallowed_tools=settings.disallowed_tools,
+                permission_mode=settings.permission_mode,
+                reported_settings=settings.reported,
             )
         )
     return tuple(agents)
@@ -661,60 +664,184 @@ _HARMLESS_AGENT_KEYS = frozenset(
 )
 
 
-def _is_tool_list(value: object) -> bool:
-    """True for a non-empty list of non-blank strings, the only shape ``tools`` carries."""
-    return (
-        isinstance(value, list)
-        and bool(value)
-        and all(isinstance(item, str) and item.strip() for item in value)
-    )
+
+# The limit settings the loader reads, spelled as Claude Code spells them.
+_LIMIT_KEYS = ("tools", "default_tools", "disallowedTools", "permissionMode")
+# Sentinel: the frontmatter could not be parsed as YAML.
+_UNPARSED = object()
 
 
-def _unread_agent_limits(
-    entry: dict[Any, Any], text: str, fm_tools: tuple[str, ...]
-) -> tuple[str, ...]:
-    """Settings of one agent that may limit it and that ``AgentAsset.tools`` does not carry.
+@dataclass(frozen=True, slots=True)
+class _AgentSettings:
+    """What one agent's manifest entry and file declare (debt 4796)."""
 
-    Fails closed: a key, a shape or a frontmatter block that is not understood
-    counts as a limit. *fm_tools* is what the loader read from the file.
+    tools: tuple[str, ...]
+    no_tools: bool
+    disallowed_tools: tuple[str, ...]
+    permission_mode: str
+    unread: tuple[str, ...]
+    reported: tuple[str, ...]
+
+
+def _limit_key(key: object) -> str | None:
+    """The limit setting *key* spells, in any case, with or without ``-``/``_``; else None."""
+    if not isinstance(key, str):
+        return None
+    squashed = key.replace("-", "").replace("_", "").lower()
+    return next((k for k in _LIMIT_KEYS if k.replace("_", "").lower() == squashed), None)
+
+
+def _split_tool_text(text: str) -> list[str]:
+    """Split a comma-separated tool string; commas inside parentheses do not split."""
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        if char == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current).strip())
+    return parts
+
+
+def _tool_value(value: object) -> tuple[str, ...] | None:
+    """Tool names from a YAML string or a list of strings; ``()`` when empty; None for any other shape."""
+    if isinstance(value, str):
+        if not value.strip():
+            return ()
+        names = _split_tool_text(value)
+    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+        names = [str(item).strip() for item in value]
+        if not names:
+            return ()
+    else:
+        return None
+    if any(not name for name in names):
+        return None
+    return tuple(names)
+
+
+def _is_empty_value(value: object) -> bool:
+    return value == [] or (isinstance(value, str) and not value.strip())
+
+
+def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
+    """Read an agent's limit settings from its manifest entry and its file (manifest wins).
+
+    Fails closed. A known limit setting whose value cannot be read goes to
+    ``unread``: the exporters leave such an agent out. An unknown key, or an
+    empty list that has no effect, goes to ``reported``: the exporters print it
+    and keep the agent, as they always have. ``tools`` and ``default_tools``
+    are the allowlist; the file's empty ``tools: []`` sets ``no_tools``.
     """
-    limits: list[str] = []
-    for key, value in entry.items():
-        if key == "tools":
-            if not _is_tool_list(value):
-                limits.append("tools (manifest)")
-        elif key != "path" and norm_key(key) not in _HARMLESS_AGENT_KEYS:
-            limits.append(f"{key} (manifest)")
+    unread: list[str] = []
+    reported: list[str] = []
 
+    manifest: dict[str, Any] = {}
+    for key, value in entry.items():
+        if key in ("name", "path", "description") or norm_key(str(key)) in _HARMLESS_AGENT_KEYS:
+            continue
+        canon = _limit_key(key)
+        if canon is None:
+            reported.append(f"{key} (manifest) is not a setting cisternal reads")
+        elif canon != key:
+            unread.append(f"{key} (manifest)")
+        elif canon == "permissionMode":
+            if isinstance(value, str) and value.strip():
+                manifest[canon] = value.strip()
+            else:
+                unread.append(f"{key} (manifest)")
+        elif canon != "default_tools" and _is_empty_value(value):
+            reported.append(f"{key} = [] in the manifest (an empty list, ignored)")
+        else:
+            parsed = _tool_value(value)
+            if parsed is None or parsed == ():
+                unread.append(f"{key} (manifest)")
+            else:
+                manifest[canon] = parsed
+
+    file_values: dict[str, Any] = {}
     frontmatter, _body = _split_frontmatter(text)
     if not frontmatter:
         # A block the loader could not split off (a blank line or an invisible
         # character before it, or no closing delimiter) may still hold a limit.
         visible = "".join(c for c in text if c.isprintable() and not c.isspace())
         if _FRONTMATTER_RE.match(text) is None and visible.startswith("---"):
-            limits.append("unreadable frontmatter")
-        return tuple(limits)
-    try:
-        doc = yaml.safe_load(frontmatter)
-    except Exception:  # an odd tag (``!!bool foo``) raises KeyError and the like
-        return (*limits, "unreadable frontmatter")
-    if doc is None:
-        return tuple(limits)
-    if not isinstance(doc, dict):
-        return (*limits, "unreadable frontmatter")
+            unread.append("unreadable frontmatter")
+    else:
+        try:
+            doc = yaml.safe_load(frontmatter)
+        except Exception:  # an odd tag (``!!bool foo``) raises KeyError and the like
+            doc = _UNPARSED
+        if doc is _UNPARSED or (doc is not None and not isinstance(doc, dict)):
+            unread.append("unreadable frontmatter")
+        elif doc:
+            file_values = _read_file_limits(doc, unread, reported)
+
+    file_tools = file_values.get("tools")
+    file_default = file_values.get("default_tools")
+    if file_tools is not None and file_default is not None and file_tools != file_default:
+        unread.append("default_tools (disagrees with tools)")
+
+    tools_source = manifest.get("tools") or manifest.get("default_tools")
+    if tools_source is None:
+        tools_source = file_tools or file_default or ()
+    no_tools = (
+        "tools" not in manifest and "default_tools" not in manifest
+        and file_tools == () and not tools_source
+    )
+    disallowed = manifest.get("disallowedTools")
+    if disallowed is None:
+        disallowed = file_values.get("disallowedTools", ())
+    permission = manifest.get("permissionMode") or file_values.get("permissionMode", "")
+    return _AgentSettings(
+        tools=tuple(tools_source),
+        no_tools=no_tools,
+        disallowed_tools=tuple(disallowed),
+        permission_mode=str(permission),
+        unread=tuple(unread),
+        reported=tuple(reported),
+    )
+
+
+def _read_file_limits(
+    doc: dict[Any, Any], unread: list[str], reported: list[str]
+) -> dict[str, Any]:
+    """The limit settings in an agent file's frontmatter, as parsed values."""
+    values: dict[str, Any] = {}
     for key, value in doc.items():
-        if key == "default_tools":
-            if not _is_tool_list(value) or tuple(value) != fm_tools:
-                limits.append("default_tools")
-        elif not isinstance(key, str) or norm_key(key) not in _HARMLESS_AGENT_KEYS:
-            limits.append(str(key))
-    return tuple(limits)
-
-
-def _parse_agent_markdown(text: str) -> tuple[tuple[str, ...], str]:
-    """Return (default_tools, body_without_frontmatter)."""
-    fm, body = _split_frontmatter(text)
-    return _parse_default_tools(fm), body
+        if not isinstance(key, str):
+            unread.append(str(key))
+            continue
+        if norm_key(key) in _HARMLESS_AGENT_KEYS:
+            continue
+        canon = _limit_key(key)
+        if canon is None:
+            reported.append(f"{key} is not a setting cisternal reads")
+        elif canon != key:
+            unread.append(key)
+        elif canon == "permissionMode":
+            if isinstance(value, str) and value.strip():
+                values[canon] = value.strip()
+            else:
+                unread.append(canon)
+        elif canon == "disallowedTools" and _is_empty_value(value):
+            reported.append("disallowedTools: [] (an empty list, ignored)")
+        elif canon == "tools" and _is_empty_value(value):
+            values["tools"] = ()
+        else:
+            parsed = _tool_value(value)
+            if parsed is None or (parsed == () and canon != "disallowedTools"):
+                unread.append(canon)
+            else:
+                values[canon] = parsed
+    return values
 
 
 def _parse_scalar_field(frontmatter: str, field: str) -> str:
@@ -732,29 +859,3 @@ def _parse_scalar_field(frontmatter: str, field: str) -> str:
     return ""
 
 
-def _parse_default_tools(frontmatter: str) -> tuple[str, ...]:
-    tools: list[str] = []
-    in_list = False
-    for line in frontmatter.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("default_tools:"):
-            rest = stripped.split(":", 1)[1].strip()
-            if rest.startswith("["):
-                inner = rest.strip("[]")
-                for part in inner.split(","):
-                    token = part.strip().strip("'\"")
-                    if token:
-                        tools.append(token)
-                in_list = False
-            elif not rest:
-                in_list = True
-            else:
-                token = rest.strip().strip("'\"")
-                if token:
-                    tools.append(token)
-                in_list = False
-        elif in_list and stripped.startswith("- "):
-            tools.append(stripped[2:].strip().strip("'\""))
-        elif in_list and stripped and not stripped.startswith("#"):
-            in_list = False
-    return tuple(tools)

@@ -178,10 +178,19 @@ class SkillAsset:
 class AgentAsset:
     """A single agent asset entry.
 
-    ``unread_limits`` names settings in the agent's source that may limit what
-    it can do and that ``tools`` does not carry (``disallowedTools``, say, or a
-    key cisternal does not know). An exporter that cannot apply such a limit
-    leaves the agent out instead of exporting it with wider access.
+    ``tools`` is the allowlist the source declares (manifest first, then the
+    agent file's ``tools`` or ``default_tools``). ``no_tools`` is set when the
+    agent file declares an empty ``tools`` list. ``disallowed_tools`` and
+    ``permission_mode`` are the source's denial and permission settings.
+
+    ``unread_limits`` names settings that may limit the agent and could not be
+    read (a malformed value, unreadable frontmatter, a snapshot written before
+    the field existed). ``reported_settings`` names settings the bundle does not
+    apply but that cannot narrow access on their own (an unknown key, an empty
+    list that was ignored): an exporter prints them and keeps the agent.
+
+    An exporter that cannot apply a limit leaves the agent out, and says so,
+    instead of exporting it with wider access.
     """
 
     name: str
@@ -190,6 +199,10 @@ class AgentAsset:
     model: str | None = None
     body: str = ""
     unread_limits: tuple[str, ...] = ()
+    no_tools: bool = False
+    disallowed_tools: tuple[str, ...] = ()
+    permission_mode: str = ""
+    reported_settings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

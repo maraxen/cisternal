@@ -37,6 +37,12 @@ __all__ = ["SNAPSHOT_SCHEMA", "bundle_from_dict", "dumps_snapshot", "loads_snaps
 
 # McpAsset fields added in 0.1.1a14 (`[plugin.mcp] launch` / `uvx_from`).
 _MCP_LATE_DEFAULTS = {"launch": "path", "uvx_from": ""}
+_AGENT_LIMIT_DEFAULTS: dict[str, object] = {
+    "no_tools": False,
+    "disallowed_tools": [],
+    "permission_mode": "",
+    "reported_settings": [],
+}
 _SKILL_LATE_DEFAULTS = {
     "covers_families": [],
     "distinctive_strings": [],
@@ -69,6 +75,10 @@ def dumps_snapshot(bundle: AssetBundle) -> str:
         # unlimited: see _snapshot_agent_limits.
         if agent.get("tools") and not agent.get("unread_limits"):
             agent.pop("unread_limits", None)
+        # Debt 4796 fields: written only when set, so an agent with no limit is byte-identical.
+        for key, default in _AGENT_LIMIT_DEFAULTS.items():
+            if agent.get(key) in (default, [], ()):
+                agent.pop(key, None)
     # #6859: hook resources are written only when present (snapshots without them stay byte-identical).
     for hook in data.get("hook_specs", ()):
         if not hook.get("resources"):
@@ -166,6 +176,10 @@ def bundle_from_dict(data: dict[str, Any]) -> AssetBundle:
                     model=a.get("model"),
                     body=a.get("body", ""),
                     unread_limits=_snapshot_agent_limits(a),
+                    no_tools=bool(a.get("no_tools", False)),
+                    disallowed_tools=tuple(a.get("disallowed_tools", ())),
+                    permission_mode=a.get("permission_mode", ""),
+                    reported_settings=tuple(a.get("reported_settings", ())),
                 )
                 for a in data.get("agents", ())
             ),

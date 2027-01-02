@@ -30,5 +30,22 @@ def export_notes(surface: str, bundle: AssetBundle) -> list[str]:
         from cisternal.export.pi import pi_mcp_note  # noqa: PLC0415
 
         note = pi_mcp_note(bundle)
-        return [note] if note else []
+        return [*([note] if note else []), *_agent_lines(surface, bundle)]
+    if surface in ("claude", "copilot", "cursor", "opencode"):
+        return _agent_lines(surface, bundle)
     return []
+
+
+def _agent_lines(surface: str, bundle: AssetBundle) -> list[str]:
+    """Agents *surface* leaves out (with the reason), then notes on the agents it writes."""
+    from cisternal.export.agent_limits import (  # noqa: PLC0415
+        left_out_lines,
+        limit_notes,
+        limit_skip_reasons,
+    )
+
+    lines = left_out_lines(surface, bundle)
+    for agent in bundle.agents:
+        if agent.body and not limit_skip_reasons(surface, agent):
+            lines.extend(limit_notes(surface, agent))
+    return lines

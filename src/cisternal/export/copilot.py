@@ -7,6 +7,7 @@ from collections import defaultdict
 
 from cisternal.assets.bundle import AssetBundle, HookSpecAsset, McpAsset
 from cisternal.export._markdown import format_agent_markdown, format_skill_markdown
+from cisternal.export.agent_limits import carried_agents
 from cisternal.export.copilot_rust import emit_copilot_rust_parity
 from cisternal.export.base import Emitter
 from cisternal.export.hooks import hooks_for_surface
@@ -28,7 +29,7 @@ class CopilotEmitter(Emitter):
         files: dict[str, str] = {}
         hook_specs = hooks_for_surface(bundle.hook_specs, "copilot")
 
-        emit_agents = tuple(a for a in bundle.agents if a.body)
+        emit_agents = carried_agents("copilot", bundle)
         emit_skills = tuple(s for s in bundle.skills if s.body)
 
         plugin_obj: dict[str, object] = {

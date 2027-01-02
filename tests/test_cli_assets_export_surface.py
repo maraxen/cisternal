@@ -87,7 +87,9 @@ def test_export_surface_opencode_writes_layout(tmp_path: Path) -> None:
 
     assert (out_dir / "opencode.json").is_file()
     assert (out_dir / ".opencode" / "skills" / "demo-skill" / "SKILL.md").is_file()
-    assert (out_dir / ".opencode" / "agents" / "recon.md").is_file()
+    # The fixture's recon agent has a tools list, which opencode 1.17.11 rejects in
+    # an agent file, so it is left out and named (debt 4796), not written.
+    assert not (out_dir / ".opencode" / "agents" / "recon.md").exists()
 
 
 def test_export_surface_pi_writes_layout(tmp_path: Path) -> None:

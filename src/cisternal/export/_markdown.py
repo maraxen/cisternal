@@ -52,12 +52,25 @@ def _yaml_scalar(value: object) -> str:
 
 
 def format_agent_markdown(agent: AgentAsset) -> str:
+    """Render an agent file. Callers leave out an agent whose limits the surface cannot carry first.
+
+    ``tools`` is written as a list; ``tools: []`` only when the source declared an
+    empty list (Copilot reads that as no tools). ``disallowedTools`` is written
+    only when set. ``permissionMode`` is never written: no surface that writes
+    agent files carries it.
+    """
     lines = ["---", f"name: {_yaml_scalar(agent.name)}"]
     if agent.description:
         lines.append(f"description: {_yaml_scalar(agent.description)}")
     if agent.tools:
         lines.append("tools:")
         for tool in agent.tools:
+            lines.append(f"  - {_yaml_scalar(tool)}")
+    elif agent.no_tools:
+        lines.append("tools: []")
+    if agent.disallowed_tools:
+        lines.append("disallowedTools:")
+        for tool in agent.disallowed_tools:
             lines.append(f"  - {_yaml_scalar(tool)}")
     if agent.model:
         lines.append(f"model: {_yaml_scalar(agent.model)}")

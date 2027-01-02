@@ -27,6 +27,7 @@ from cisternal.export._markdown import (
     format_command_markdown,
     format_skill_markdown,
 )
+from cisternal.export.agent_limits import carried_agents
 from cisternal.export.base import Emitter
 
 _PACKAGE_JSON_PATH = "package.json"
@@ -42,7 +43,7 @@ class PiEmitter(Emitter):
 
         emit_skills = tuple(s for s in bundle.skills if s.body)
         emit_commands = tuple(c for c in bundle.commands if c.body)
-        emit_agents = tuple(a for a in bundle.agents if a.body)
+        emit_agents = carried_agents("pi", bundle)
 
         package_obj: dict[str, object] = {
             "name": bundle.metadata.name,
