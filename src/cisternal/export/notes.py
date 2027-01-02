@@ -2,12 +2,45 @@
 
 ``assets export``, ``plugin export`` and ``plugin install`` all call
 :func:`export_notes`, so a surface cannot be reported by one command and be
-silent in another. Pure: no I/O.
+silent in another. :func:`export_notes` is pure.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from cisternal.assets.bundle import AssetBundle
+
+# Where each surface looks for an agent file. jcode and pi read none.
+_AGENT_FILES = {
+    "antigravity": "agents/{}.md",
+    "claude": "agents/{}.md",
+    "copilot": "agents/{}.agent.md",
+    "cursor": "agents/{}.agent.md",
+    "opencode": ".opencode/agents/{}.md",
+}
+
+
+def leftover_agent_files(
+    surface: str, bundle: AssetBundle, files: dict[str, str], out: Path
+) -> list[Path]:
+    """Files in *out* for agents this export leaves out, e.g. from an earlier export.
+
+    The writer never deletes, so the tool would still load such an agent, with
+    the access that file gives it. Reads the file system; changes nothing.
+    """
+    pattern = _AGENT_FILES.get(surface)
+    if pattern is None:
+        return []
+    paths = [pattern.format(agent.name) for agent in bundle.agents]
+    return [out / p for p in dict.fromkeys(paths) if p not in files and (out / p).is_file()]
+
+
+def leftover_line(path: Path) -> str:
+    return (
+        f"still there: {path} belongs to an agent this export leaves out. "
+        "The tool can still load it, perhaps with more access than the agent should have. Move or delete it, or use another --out"
+    )
 
 
 def export_notes(surface: str, bundle: AssetBundle) -> list[str]:

@@ -757,8 +757,9 @@ def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
                 manifest[canon] = value.strip()
             else:
                 unread.append(f"{key} (manifest)")
-        elif canon != "default_tools" and _is_empty_value(value):
-            reported.append(f"{key} = [] in the manifest (an empty list, ignored)")
+        elif _is_empty_value(value):
+            shown, what = ("[]", "an empty list") if value == [] else ('""', "empty text")
+            reported.append(f"{key} = {shown} in the manifest ({what}, ignored)")
         else:
             parsed = _tool_value(value)
             if parsed is None or parsed == ():
@@ -773,21 +774,26 @@ def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
         # character before it, or no closing delimiter) may still hold a limit.
         visible = "".join(c for c in text if c.isprintable() and not c.isspace())
         if _FRONTMATTER_RE.match(text) is None and visible.startswith("---"):
-            unread.append("unreadable frontmatter")
+            # Up to the closing line if there is one, else the whole text.
+            rest = text[text.index("---") + 3 :] if "---" in text else text
+            _unreadable_block(re.split(r"(?m)^---[ \t]*\r?$", rest)[0], unread, reported)
     else:
         try:
             doc = yaml.safe_load(frontmatter)
         except Exception:  # an odd tag (``!!bool foo``) raises KeyError and the like
             doc = _UNPARSED
         if doc is _UNPARSED or (doc is not None and not isinstance(doc, dict)):
-            unread.append("unreadable frontmatter")
+            _unreadable_block(frontmatter, unread, reported)
         elif doc:
             file_values = _read_file_limits(doc, unread, reported)
+            unread.extend(_ambiguous_limit_keys(frontmatter))
 
     file_tools = file_values.get("tools")
     file_default = file_values.get("default_tools")
     if file_tools is not None and file_default is not None and file_tools != file_default:
         unread.append("default_tools (disagrees with tools)")
+    if "tools" in manifest and manifest.get("default_tools", manifest["tools"]) != manifest["tools"]:
+        unread.append("default_tools (manifest; disagrees with tools)")
 
     tools_source = manifest.get("tools") or manifest.get("default_tools")
     if tools_source is None:
@@ -799,6 +805,13 @@ def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
     disallowed = manifest.get("disallowedTools")
     if disallowed is None:
         disallowed = file_values.get("disallowedTools", ())
+    # The manifest wins, but not in silence when it allows more than the file does.
+    own_tools = file_tools if file_tools is not None else file_default
+    if own_tools is not None and not set(tools_source) <= set(own_tools):
+        reported.append(f"the file's narrower tools ({', '.join(own_tools) or 'none'}), replaced by the manifest's")
+    own_denied = file_values.get("disallowedTools", ())
+    if not set(own_denied) <= set(disallowed):
+        reported.append(f"the file's disallowedTools ({', '.join(own_denied)}), replaced by the manifest's")
     permission = manifest.get("permissionMode") or file_values.get("permissionMode", "")
     return _AgentSettings(
         tools=tuple(tools_source),
@@ -808,6 +821,38 @@ def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
         unread=tuple(unread),
         reported=tuple(reported),
     )
+
+
+def _unreadable_block(text: str, unread: list[str], reported: list[str]) -> None:
+    """File a block that cannot be read under ``unread`` if it may hold a limit, else ``reported``.
+
+    Nothing in it can be trusted, so the word is enough: a block that mentions
+    tools or a permission mode anywhere, or has an escape, may hold a limit.
+    """
+    squashed = "".join(c for c in text if c.isalnum()).lower()
+    if "tools" in squashed or "permissionmode" in squashed or "\\" in text:
+        unread.append("unreadable frontmatter")
+    else:
+        reported.append("frontmatter that could not be read (it mentions no tools or permission mode)")
+
+
+def _ambiguous_limit_keys(frontmatter: str) -> list[str]:
+    """Limit settings given twice, or merged in with ``<<``: YAML would keep one without a word."""
+    node = yaml.compose(frontmatter, Loader=yaml.SafeLoader)
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    seen: set[str] = set()
+    found: list[str] = []
+    for key_node, _value in node.value:
+        if key_node.value == "<<":
+            found.append("a merged block (<<)")
+            continue
+        canon = _limit_key(key_node.value)
+        if canon in seen:
+            found.append(f"{canon} (given twice)")
+        elif canon is not None:
+            seen.add(canon)
+    return found
 
 
 def _read_file_limits(

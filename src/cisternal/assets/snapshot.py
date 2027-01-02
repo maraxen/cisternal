@@ -97,13 +97,9 @@ def _snapshot_reported_settings(agent: dict[str, Any]) -> tuple[str, ...]:
     with no ``tools`` had one. Antigravity leaves such an agent out. Every other
     surface has always written it, so there it is kept and the line is printed.
     """
-    reported = tuple(agent.get("reported_settings", ()))
     if "unread_limits" in agent or agent.get("tools"):
-        return reported
-    return (
-        *reported,
-        "limits not recorded in this snapshot; run `cisternal assets snapshot` again",
-    )
+        return tuple(agent.get("reported_settings", ()))
+    return ("limits not recorded in this snapshot; run `cisternal assets snapshot` again",)
 
 
 def loads_snapshot(text: str) -> AssetBundle:
