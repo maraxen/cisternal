@@ -54,10 +54,10 @@ def _claude(bundle: AssetBundle) -> str | None:
 @pytest.mark.parametrize(
     ("file_lines", "entry", "named"),
     [
-        ("tools: [Read]\n", 'tools = ["Read", "Bash"]', "narrower tools (Read)"),
-        ("default_tools: [Read]\n", 'tools = ["Bash"]', "narrower tools (Read)"),
-        ("tools: [Read]\n", 'default_tools = ["Bash"]', "narrower tools (Read)"),
-        ("tools: []\n", 'tools = ["Read"]', "narrower tools (none)"),
+        ("tools: [Read]\n", 'tools = ["Read", "Bash"]', "the file's tools (Read)"),
+        ("default_tools: [Read]\n", 'tools = ["Bash"]', "the file's tools (Read)"),
+        ("tools: [Read]\n", 'default_tools = ["Bash"]', "the file's tools (Read)"),
+        ("tools: []\n", 'tools = ["Read"]', "the file's tools (none)"),
         ("disallowedTools: [Bash, Write]\n", 'disallowedTools = ["Bash"]', "disallowedTools (Bash, Write)"),
     ],
 )
@@ -93,7 +93,6 @@ def test_manifest_tools_and_default_tools_that_disagree_leave_it_out(tmp_path: P
         ("disallowedTools: [Bash]\ndisallowedTools: []\n", ""),
         ("permissionMode: plan\npermissionMode: default\n", ""),
         ("x: &x\n  disallowedTools: [Bash]\n<<: *x\n", ""),
-        ("1: x\n", ""),
         ("tools: [Read, '']\n", ""),
         ("", 'disallowed_tools = ["Bash"]'),
         ("", "permissionMode = 3"),
@@ -158,6 +157,45 @@ def test_unreadable_frontmatter_that_may_hold_a_limit_is_left_out(
     bundle = _load(tmp_path, UNREADABLE[case].format(line))
 
     assert _claude(bundle) is None
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "description: Use when: fixing build tools\n",
+        'description: Use it. Examples:\\n\\n<example>\\nuser: "hi"\\n</example>\n',
+        "description: The tools are listed below\nmeta: a: b\n",
+    ],
+)
+def test_prose_about_tools_or_a_backslash_is_not_a_limit(tmp_path: Path, block: str) -> None:
+    bundle = _load(tmp_path, "---\nname: fx-agent\n" + block + END)
+
+    assert "could not be read" in "".join(export_notes("claude", bundle))
+    assert _claude(bundle) is not None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "? tools\n: Read\n", "{a: 1, tools: Read}\n", "'tools' : Read\n", "k: &t tools\n*t : Read\n",
+        "- ? tools\n  : Read\n",
+    ],
+)
+def test_a_limit_in_another_yaml_form_is_still_seen_when_unreadable(tmp_path: Path, line: str) -> None:
+    bundle = _load(tmp_path, "---\ndescription: Use when: x\n" + line + END)
+
+    assert _claude(bundle) is None
+
+
+def test_a_long_dash_line_does_not_hide_a_limit(tmp_path: Path) -> None:
+    assert _claude(_load(tmp_path, "------\ntools: [Read]\n" + END)) is None
+
+
+def test_a_key_that_is_not_text_is_named_and_the_agent_kept(tmp_path: Path) -> None:
+    bundle = _load(tmp_path, HEAD + "2024: x\non: push\n" + END)
+
+    assert _claude(bundle) is not None
+    assert "2024" in "".join(export_notes("claude", bundle))
 
 
 # --- files and copies around the export ----------------------------------------
@@ -237,6 +275,26 @@ def test_exports_name_an_older_file_of_a_left_out_agent(
     assert _run(_plugin(tmp_path, monkeypatch), ["export", surface, *tail]) == 0
     assert f"still there: {old}" in capsys.readouterr().out
     assert old.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.parametrize("surface", ["claude", "antigravity"])
+def test_only_a_limited_agents_file_is_a_leftover(tmp_path: Path, surface: str) -> None:
+    from cisternal.export.notes import leftover_agent_files
+
+    agents = (
+        AgentAsset(name="stub", description="d", body=""),
+        AgentAsset(name="bare", description="", body=""),
+        AgentAsset(name="limited", description="d", body="b", permission_mode="plan"),
+        AgentAsset(name="limited-stub", description="d", body="", permission_mode="plan"),
+    )
+    (tmp_path / "agents").mkdir()
+    for agent in agents:
+        (tmp_path / "agents" / f"{agent.name}.md").write_text("x", encoding="utf-8")
+    bundle = AssetBundle(metadata=BundleMetadata(name="fx-plugin", version="1.0.0"), agents=agents)
+
+    found = [p.stem for p in leftover_agent_files(surface, bundle, {}, tmp_path)]
+
+    assert found == ["limited", "limited-stub"]
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

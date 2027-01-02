@@ -775,7 +775,7 @@ def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
         visible = "".join(c for c in text if c.isprintable() and not c.isspace())
         if _FRONTMATTER_RE.match(text) is None and visible.startswith("---"):
             # Up to the closing line if there is one, else the whole text.
-            rest = text[text.index("---") + 3 :] if "---" in text else text
+            rest = text[text.index("---") :].lstrip("-") if "---" in text else text
             _unreadable_block(re.split(r"(?m)^---[ \t]*\r?$", rest)[0], unread, reported)
     else:
         try:
@@ -808,7 +808,7 @@ def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
     # The manifest wins, but not in silence when it allows more than the file does.
     own_tools = file_tools if file_tools is not None else file_default
     if own_tools is not None and not set(tools_source) <= set(own_tools):
-        reported.append(f"the file's narrower tools ({', '.join(own_tools) or 'none'}), replaced by the manifest's")
+        reported.append(f"the file's tools ({', '.join(own_tools) or 'none'}), replaced by the manifest's")
     own_denied = file_values.get("disallowedTools", ())
     if not set(own_denied) <= set(disallowed):
         reported.append(f"the file's disallowedTools ({', '.join(own_denied)}), replaced by the manifest's")
@@ -823,17 +823,30 @@ def _read_agent_settings(entry: dict[Any, Any], text: str) -> _AgentSettings:
     )
 
 
-def _unreadable_block(text: str, unread: list[str], reported: list[str]) -> None:
-    """File a block that cannot be read under ``unread`` if it may hold a limit, else ``reported``.
+# An explicit key ("? tools") or an alias used as a key ("*t : x") hides the name.
+_HIDDEN_KEY_RE = re.compile(r"^\s*(?:-\s+)*\?\s|\*[\w-]+\s+:")
 
-    Nothing in it can be trusted, so the word is enough: a block that mentions
-    tools or a permission mode anywhere, or has an escape, may hold a limit.
-    """
-    squashed = "".join(c for c in text if c.isalnum()).lower()
-    if "tools" in squashed or "permissionmode" in squashed or "\\" in text:
+
+def _may_hold_limit(text: str) -> bool:
+    """True when a name before a colon could be a limit setting. Prose about tools is not one."""
+    for line in text.splitlines():
+        if _HIDDEN_KEY_RE.search(line):
+            return True
+        for before in line.split(":")[:-1]:
+            name = "".join(c for c in before if c.isalnum()).lower()
+            if name.endswith(("tools", "permissionmode")):
+                return True
+            if "\\" in before and before.rstrip().endswith('"'):  # a quoted name with an escape
+                return True
+    return False
+
+
+def _unreadable_block(text: str, unread: list[str], reported: list[str]) -> None:
+    """File a block that cannot be read under ``unread`` if it may hold a limit, else ``reported``."""
+    if _may_hold_limit(text):
         unread.append("unreadable frontmatter")
     else:
-        reported.append("frontmatter that could not be read (it mentions no tools or permission mode)")
+        reported.append("frontmatter that could not be read (no tool or permission setting seen in it)")
 
 
 def _ambiguous_limit_keys(frontmatter: str) -> list[str]:
@@ -862,7 +875,7 @@ def _read_file_limits(
     values: dict[str, Any] = {}
     for key, value in doc.items():
         if not isinstance(key, str):
-            unread.append(str(key))
+            reported.append(f"{key} is not a setting cisternal reads")
             continue
         if norm_key(key) in _HARMLESS_AGENT_KEYS:
             continue

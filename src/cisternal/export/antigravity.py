@@ -116,7 +116,7 @@ _NOT_YAML = re.compile("[\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
 _AGY_AGENT_TOOLS: dict[str, str] = {}
 
 
-def _has_limit(agent: AgentAsset) -> bool:
+def has_limit(agent: AgentAsset) -> bool:
     """True when the agent has a limit this export does not carry (debt 4796)."""
     return bool(
         agent.unread_limits
@@ -154,7 +154,7 @@ def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
             skips.append((agent.name, "no description (agy needs one)"))
         elif _NOT_YAML.search(agent.name + agent.description):
             skips.append((agent.name, "its name or description has a control character"))
-        elif _has_limit(agent):
+        elif has_limit(agent):
             skips.append(
                 (
                     agent.name,

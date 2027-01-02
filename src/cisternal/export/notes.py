@@ -24,7 +24,7 @@ _AGENT_FILES = {
 def leftover_agent_files(
     surface: str, bundle: AssetBundle, files: dict[str, str], out: Path
 ) -> list[Path]:
-    """Files in *out* for agents this export leaves out, e.g. from an earlier export.
+    """Files in *out* for agents left out over a limit, e.g. from an earlier export.
 
     The writer never deletes, so the tool would still load such an agent, with
     the access that file gives it. Reads the file system; changes nothing.
@@ -32,15 +32,27 @@ def leftover_agent_files(
     pattern = _AGENT_FILES.get(surface)
     if pattern is None:
         return []
-    paths = [pattern.format(agent.name) for agent in bundle.agents]
+    paths = [pattern.format(name) for name in _limited_names(surface, bundle)]
     return [out / p for p in dict.fromkeys(paths) if p not in files and (out / p).is_file()]
 
 
 def leftover_line(path: Path) -> str:
     return (
         f"still there: {path} belongs to an agent this export leaves out. "
-        "The tool can still load it, perhaps with more access than the agent should have. Move or delete it, or use another --out"
+        "The tool can still load it, perhaps with more access than the agent should have. "
+        "Use another --out, or delete the file if an earlier export wrote it"
     )
+
+
+def _limited_names(surface: str, bundle: AssetBundle) -> list[str]:
+    """Agents *surface* leaves out because of a limit (not for want of a body or description)."""
+    from cisternal.export.agent_limits import limit_skip_reasons  # noqa: PLC0415
+
+    if surface == "antigravity":
+        from cisternal.export.antigravity import has_limit  # noqa: PLC0415
+
+        return [a.name for a in bundle.agents if a.tools or has_limit(a)]
+    return [a.name for a in bundle.agents if limit_skip_reasons(surface, a)]
 
 
 def export_notes(surface: str, bundle: AssetBundle) -> list[str]:
