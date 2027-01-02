@@ -6,10 +6,11 @@
         "description": "Documents validate, inspect, and export CLI usage",
         "model": null,
         "name": "validate-helper",
+        "reported_settings": [
+          "tools = [] in the manifest (an empty list, ignored)"
+        ],
         "tools": [],
-        "unread_limits": [
-          "tools (manifest)"
-        ]
+        "unread_limits": []
       }
     ],
     "commands": [],

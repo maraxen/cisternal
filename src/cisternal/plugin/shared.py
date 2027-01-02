@@ -103,6 +103,7 @@ def publish_bundle(
     *source* as the ``cisternal-source.json`` sidecar, and merges the
     marketplace entry under the flock'd atomic read-modify-write.
     """
+    from cisternal.export.agent_limits import carried_agents  # noqa: PLC0415
     from cisternal.export.hook_smoke import stage_and_smoke_check  # noqa: PLC0415
     from cisternal.export.marketplace import (  # noqa: PLC0415
         default_seed,
@@ -162,7 +163,8 @@ def publish_bundle(
         version=version,
         out=out,
         skill_names=tuple(s.name for s in versioned.skills),
-        agent_names=tuple(a.name for a in versioned.agents),
+        # Only what was written: a left-out agent does not make a user's copy a duplicate.
+        agent_names=tuple(a.name for a in carried_agents("claude", versioned)),
     )
 
 

@@ -747,6 +747,9 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                 if claude_only:
                     raise PluginError(f"{', '.join(claude_only)}: Claude Code only, not antigravity")
             bundle, source = load_bundle(spec, manifest=manifest)
+            if surface != "antigravity":
+                # Antigravity prints its own notes in its install and dry-run paths.
+                _report_export_notes(surface, bundle)
             if dry_run:
                 # Update checks run before anything is printed, so a refusal
                 # prints only the error. Install's dry run lists nothing. Hook
@@ -895,6 +898,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
         dry_run: _DryRunOpt = False,
     ) -> None:
         """Write this plugin's bundle for one surface into --out (files only; no install)."""
+        from cisternal.export.notes import leftover_agent_files, leftover_line  # noqa: PLC0415
         from cisternal.export.registry import get_emitter, list_emitter_surfaces  # noqa: PLC0415
         from cisternal.export.write import write_bundle  # noqa: PLC0415
 
@@ -910,10 +914,13 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
             )
             if emitter is None:
                 raise PluginError(f"could not load emitter for surface {surface!r}")
-            result = write_bundle(emitter.emit(bundle), out, dry_run=dry_run)
+            files = emitter.emit(bundle)
+            result = write_bundle(files, out, dry_run=dry_run)
         except (PluginError, ValueError, OSError) as exc:
             _fail(exc)
         _report_export_notes(surface, bundle)
+        for leftover in leftover_agent_files(surface, bundle, files, out):
+            print(leftover_line(leftover))
         for path, sha256 in result.files:
             print(f"{path}  {sha256}" if dry_run else path)
         if not dry_run:
@@ -990,6 +997,7 @@ def plugin_app(spec: PluginSpec, *, name: str = "plugin") -> cyclopts.App:
                     )
                 root = source.path.parent.parent  # <root>/.praxia/manifest.toml
             version, files = repo_bundle_files(bundle, plugin_dir=plugin_dir)
+            _report_export_notes("claude", bundle)
             if check:
                 problems = check_repo_bundle(root, files, plugin_dir=plugin_dir)
                 if problems:

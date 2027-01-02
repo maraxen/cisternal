@@ -116,12 +116,35 @@ _NOT_YAML = re.compile("[\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
 _AGY_AGENT_TOOLS: dict[str, str] = {}
 
 
+def has_limit(agent: AgentAsset) -> bool:
+    """True when the agent has a limit this export does not carry (debt 4796)."""
+    return bool(
+        agent.unread_limits
+        or agent.reported_settings
+        or agent.disallowed_tools
+        or agent.permission_mode
+        or agent.no_tools
+    )
+
+
+def _limit_names(agent: AgentAsset) -> list[str]:
+    names = [*agent.unread_limits, *agent.reported_settings]
+    if agent.disallowed_tools:
+        names.append("disallowedTools")
+    if agent.permission_mode:
+        names.append("permissionMode")
+    if agent.no_tools:
+        names.append("tools: []")
+    return names
+
+
 def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
     """Return ``(agent name, reason)`` for each agent the export leaves out.
 
     Pure and never raises: an agent is left out when it has no body, no
-    description, a limit the bundle does not carry (``unread_limits``), or a
-    tool limit that has a name not in ``_AGY_AGENT_TOOLS``.
+    description, a limit the bundle does not carry (unread, unknown, denied
+    tools, a permission mode or an empty tools list), or a tool limit that has
+    a name not in ``_AGY_AGENT_TOOLS``.
     """
     skips: list[tuple[str, str]] = []
     for agent in bundle.agents:
@@ -131,12 +154,12 @@ def antigravity_agent_skips(bundle: AssetBundle) -> list[tuple[str, str]]:
             skips.append((agent.name, "no description (agy needs one)"))
         elif _NOT_YAML.search(agent.name + agent.description):
             skips.append((agent.name, "its name or description has a control character"))
-        elif agent.unread_limits:
+        elif has_limit(agent):
             skips.append(
                 (
                     agent.name,
                     "its source has settings that may limit it and cannot be carried over: "
-                    + ", ".join(agent.unread_limits),
+                    + ", ".join(_limit_names(agent)),
                 )
             )
         else:

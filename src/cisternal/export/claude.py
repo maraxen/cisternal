@@ -81,6 +81,7 @@ from pathlib import PurePosixPath
 from cisternal.assets.bundle import AssetBundle, ConfigOptionAsset, HookSpecAsset, McpAsset
 from cisternal.export._hash import bundle_sha256
 from cisternal.export._markdown import format_agent_markdown, format_skill_markdown
+from cisternal.export.agent_limits import carried_agents
 from cisternal.export.base import Emitter
 from cisternal.export.claude_rust import emit_claude_rust_parity
 from cisternal.export.hooks import build_claude_style_hooks, hooks_for_surface
@@ -132,7 +133,7 @@ class ClaudeEmitter(Emitter):
 
         hook_specs = hooks_for_surface(bundle.hook_specs, "claude")
 
-        emit_agents = tuple(a for a in bundle.agents if a.body)
+        emit_agents = carried_agents("claude", bundle)
         emit_skills = tuple(s for s in bundle.skills if s.body)
 
         for agent in emit_agents:

@@ -78,15 +78,22 @@ def test_opencode_emit_skills_with_resources() -> None:
 
 
 def test_opencode_emit_agents_and_commands() -> None:
+    # An agent with a tools list is left out (debt 4796): opencode 1.17.11
+    # rejects a tools list in an agent file, so the list is never written.
     bundle = AssetBundle(
         metadata=BundleMetadata(name="pkg", version="1.0.0"),
         agents=(
             AgentAsset(
                 name="coder",
                 description="Coding specialist",
-                tools=("bash", "edit"),
                 model="claude-sonnet",
                 body="You are a coder.",
+            ),
+            AgentAsset(
+                name="tooled",
+                description="Uses tools",
+                tools=("bash", "edit"),
+                body="You use tools.",
             ),
             AgentAsset(name="empty-agent", body=""),
         ),
@@ -99,6 +106,7 @@ def test_opencode_emit_agents_and_commands() -> None:
 
     assert ".opencode/agents/coder.md" in files
     assert "You are a coder." in files[".opencode/agents/coder.md"]
+    assert ".opencode/agents/tooled.md" not in files
     assert ".opencode/agents/empty-agent.md" not in files
 
     assert ".opencode/commands/review.md" in files

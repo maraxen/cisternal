@@ -475,7 +475,11 @@ def export(
     )
 
     # Emit.
-    from cisternal.export.notes import export_notes  # noqa: PLC0415
+    from cisternal.export.notes import (  # noqa: PLC0415
+        export_notes,
+        leftover_agent_files,
+        leftover_line,
+    )
     from cisternal.export.registry import get_emitter, list_emitter_surfaces  # noqa: PLC0415
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
@@ -499,6 +503,8 @@ def export(
     files = emitter.emit(bundle)
     for line in export_notes(surface, bundle):
         print(line)
+    for path in leftover_agent_files(surface, bundle, files, out):
+        print(leftover_line(path))
     result = write_bundle(files, out, dry_run=dry_run)
 
     if dry_run:
@@ -610,9 +616,23 @@ def install(
 
     from cisternal.export.claude import ClaudeEmitter  # noqa: PLC0415
     from cisternal.export.hook_smoke import stage_and_smoke_check  # noqa: PLC0415
+    from cisternal.export.notes import (  # noqa: PLC0415
+        export_notes,
+        leftover_agent_files,
+        leftover_line,
+    )
     from cisternal.export.write import write_bundle  # noqa: PLC0415
 
     files = ClaudeEmitter().emit(bundle)
+    for line in export_notes("claude", bundle):
+        print(line)
+    leftovers = leftover_agent_files("claude", bundle, files, out)
+    if leftovers:
+        # Installing would load them. Nothing is deleted here: --out may hold the user's files.
+        for path in leftovers:
+            print(leftover_line(path))
+        _log.error("cisternal.cli: refusing to install: %d file(s) of left-out agents in %s", len(leftovers), out)
+        raise SystemExit(1)
     plugin_id = f"{bundle.metadata.name}@{resolved_marketplace_name}"
     # `claude plugin marketplace add` rejects bare relative paths like "." (though
     # it accepts "./"), so always pass an absolute path to avoid that footgun.
@@ -831,6 +851,7 @@ def _publish_shared_core(
     """Load a manifest strictly, then publish it into the shared marketplace."""
     from cisternal.assets.bundle import BundleMetadata  # noqa: PLC0415
     from cisternal.assets.load import load_asset_report  # noqa: PLC0415
+    from cisternal.export.notes import export_notes  # noqa: PLC0415
     from cisternal.plugin.shared import publish_bundle  # noqa: PLC0415
 
     report = load_asset_report(manifest=manifest, registry=registry)
@@ -860,6 +881,8 @@ def _publish_shared_core(
         "name": name,
         "description": description,
     }
+    for line in export_notes("claude", bundle):
+        print(line)
     try:
         return publish_bundle(bundle, marketplace=marketplace, source=source)
     except RuntimeError as exc:

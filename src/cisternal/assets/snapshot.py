@@ -37,6 +37,12 @@ __all__ = ["SNAPSHOT_SCHEMA", "bundle_from_dict", "dumps_snapshot", "loads_snaps
 
 # McpAsset fields added in 0.1.1a14 (`[plugin.mcp] launch` / `uvx_from`).
 _MCP_LATE_DEFAULTS = {"launch": "path", "uvx_from": ""}
+_AGENT_LIMIT_DEFAULTS: dict[str, object] = {
+    "no_tools": False,
+    "disallowed_tools": [],
+    "permission_mode": "",
+    "reported_settings": [],
+}
 _SKILL_LATE_DEFAULTS = {
     "covers_families": [],
     "distinctive_strings": [],
@@ -66,9 +72,13 @@ def dumps_snapshot(bundle: AssetBundle) -> str:
                 skill.pop(key)
     for agent in data.get("agents", ()):
         # Kept, even when empty, on an agent that would otherwise read as
-        # unlimited: see _snapshot_agent_limits.
+        # unlimited: see _snapshot_reported_settings.
         if agent.get("tools") and not agent.get("unread_limits"):
             agent.pop("unread_limits", None)
+        # Debt 4796 fields: written only when set, so an agent with no limit is byte-identical.
+        for key, default in _AGENT_LIMIT_DEFAULTS.items():
+            if agent.get(key) in (default, [], ()):
+                agent.pop(key, None)
     # #6859: hook resources are written only when present (snapshots without them stay byte-identical).
     for hook in data.get("hook_specs", ()):
         if not hook.get("resources"):
@@ -80,16 +90,15 @@ def dumps_snapshot(bundle: AssetBundle) -> str:
     return json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
-def _snapshot_agent_limits(agent: dict[str, Any]) -> tuple[str, ...]:
-    """``unread_limits`` of a stored agent, failing closed for older snapshots.
+def _snapshot_reported_settings(agent: dict[str, Any]) -> tuple[str, ...]:
+    """``reported_settings`` of a stored agent, plus a line for an older snapshot.
 
-    A snapshot written before the field existed cannot say whether an agent
-    with no ``tools`` had a limit in its source, so it is not read as unlimited.
+    A snapshot written before limits were recorded cannot say whether an agent
+    with no ``tools`` had one. Antigravity leaves such an agent out. Every other
+    surface has always written it, so there it is kept and the line is printed.
     """
-    if "unread_limits" in agent:
-        return tuple(agent["unread_limits"])
-    if agent.get("tools"):
-        return ()
+    if "unread_limits" in agent or agent.get("tools"):
+        return tuple(agent.get("reported_settings", ()))
     return ("limits not recorded in this snapshot; run `cisternal assets snapshot` again",)
 
 
@@ -165,7 +174,11 @@ def bundle_from_dict(data: dict[str, Any]) -> AssetBundle:
                     tools=tuple(a.get("tools", ())),
                     model=a.get("model"),
                     body=a.get("body", ""),
-                    unread_limits=_snapshot_agent_limits(a),
+                    unread_limits=tuple(a.get("unread_limits", ())),
+                    no_tools=bool(a.get("no_tools", False)),
+                    disallowed_tools=tuple(a.get("disallowed_tools", ())),
+                    permission_mode=a.get("permission_mode", ""),
+                    reported_settings=_snapshot_reported_settings(a),
                 )
                 for a in data.get("agents", ())
             ),
