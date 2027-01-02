@@ -176,13 +176,20 @@ class SkillAsset:
 
 @dataclass(frozen=True, slots=True)
 class AgentAsset:
-    """A single agent asset entry."""
+    """A single agent asset entry.
+
+    ``unread_limits`` names settings in the agent's source that may limit what
+    it can do and that ``tools`` does not carry (``disallowedTools``, say, or a
+    key cisternal does not know). An exporter that cannot apply such a limit
+    leaves the agent out instead of exporting it with wider access.
+    """
 
     name: str
     description: str = ""
     tools: tuple[str, ...] = ()
     model: str | None = None
     body: str = ""
+    unread_limits: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

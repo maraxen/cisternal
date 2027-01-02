@@ -114,7 +114,7 @@ def test_export_surface_pi_writes_layout(tmp_path: Path) -> None:
 
 
 def test_export_surface_jcode_writes_layout(tmp_path: Path) -> None:
-    """Export --surface jcode writes JCode plugin manifest, skills, and agents."""
+    """Export --surface jcode writes the .jcode/ files jcode reads (debt 3416)."""
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
@@ -131,9 +131,10 @@ def test_export_surface_jcode_writes_layout(tmp_path: Path) -> None:
         ]
     )
 
-    assert (out_dir / "plugin.json").is_file()
-    assert (out_dir / "skills" / "demo-skill" / "SKILL.md").is_file()
-    assert (out_dir / "agents" / "recon.md").is_file()
+    assert (out_dir / ".jcode" / "skills" / "demo-skill" / "SKILL.md").is_file()
+    assert not (out_dir / "plugin.json").exists()
+    assert not (out_dir / "marketplace.json").exists()
+    assert not (out_dir / "agents").exists()
 
 
 def test_export_unknown_surface_exits_two(tmp_path: Path) -> None:

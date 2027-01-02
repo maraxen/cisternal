@@ -6,7 +6,10 @@
         "description": "Documents validate, inspect, and export CLI usage",
         "model": null,
         "name": "validate-helper",
-        "tools": []
+        "tools": [],
+        "unread_limits": [
+          "tools (manifest)"
+        ]
       }
     ],
     "commands": [],
@@ -64,7 +67,7 @@
     "metadata": {
       "description": "Agent-asset export CLI — dogfood manifest for M4 Export Trust",
       "name": "cisternal",
-      "version": "0.3.1"
+      "version": "0.4.0"
     },
     "skills": [
       {

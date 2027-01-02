@@ -37,6 +37,12 @@ class OpenCodeEmitter(Emitter):
             "$schema": _OPENCODE_SCHEMA,
         }
 
+        # MCP servers stay under the flat ``mcp.<name>`` key. opencode 1.17.11
+        # rejects ``mcp.servers`` (``opencode debug config`` exits 1: "Missing
+        # key mcp.servers.enabled"), and the published schema still allows the
+        # flat form. The nested form is the newer V2 shape, which this version
+        # does not accept. tests/test_export_opencode_debug.py runs opencode on
+        # the export and fails if a future version drops the flat form.
         if bundle.mcp_servers:
             mcp_obj: dict[str, object] = {}
             for srv in bundle.mcp_servers:

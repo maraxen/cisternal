@@ -4,6 +4,12 @@ Emits Pi package manifest (package.json with pi-package keyword),
 MCP configuration (.pi/mcp.json), skills (skills/<name>/SKILL.md),
 prompt templates (prompts/<name>.md), and root AGENTS.md.
 
+MCP servers: a pi package carries extensions, skills, prompts and themes
+only (pi docs). ``pi install`` does not load ``.pi/mcp.json``. That file is
+read from a trusted project, so the copy in this export is for a project
+checkout. The CLI prints ``pi_mcp_note`` when the bundle has MCP servers.
+This comes from pi's docs; it was not tried with pi.
+
 Purity contract:
     PURE: zero I/O, zero filesystem access, no side effects.
     DETERMINISTIC: identical bundle -> identical dict on every call.
@@ -88,6 +94,20 @@ class PiEmitter(Emitter):
             files[_AGENTS_MD_PATH] = _format_pi_agents(emit_agents)
 
         return files
+
+
+def pi_mcp_note(bundle: AssetBundle) -> str | None:
+    """One line for the CLI when the bundle has MCP servers; None otherwise.
+
+    Pure. The files written do not change. The line says where to copy the
+    servers, and that the statement comes from pi's docs (not tried with pi).
+    """
+    if not bundle.mcp_servers:
+        return None
+    return (
+        "note: pi install does not load MCP servers from a package (per pi docs; not tried "
+        "with pi). Copy them to the project's .pi/mcp.json or to ~/.pi/agent/mcp.json."
+    )
 
 
 def _format_pi_agents(agents: tuple[AgentAsset, ...]) -> str:

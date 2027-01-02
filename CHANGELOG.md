@@ -7,13 +7,32 @@ that ships them; unreleased work sits under "Unreleased".
 
 ## Unreleased
 
-## 0.3.1 (2027-01-01)
+## 0.4.0 (2027-01-02)
+
+### Added
+
+- **Antigravity exports agents and a version (debt 2954).** Each agent with a body and a description is written to `agents/<name>.md` with `name` and `description`, so agy loads it. `plugin.json` now declares the bundle's `version`, which agy needs to list the plugin. An agent with a tool limit is left out and the install, dry run, `plugin export` and `assets export` print one line naming it and the reason. agy 1.6.7 does not show which tool names its agent `tools` field accepts, so no limit is translated and every agent with a limit is left out rather than exported with wider access. That includes an agent whose source has a setting cisternal does not know (`tools`, `disallowedTools` or `permissionMode` in the agent file, for example), an empty or malformed tool list, or frontmatter that cannot be read. Such settings are recorded on the agent and in bundle snapshots. A snapshot from an earlier version does not record them, so an agent without tools in it is left out until `cisternal assets snapshot` is run again, and `assets snapshot --check` reports that snapshot as out of date. The export never writes a `model` key. An offline test runs `agy plugin validate` on the export with an empty HOME, and is skipped when agy is missing.
 
 ### Changed
 
 - **doquet 0.6 and 0.7 are allowed.** The runtime dependency is now `doquet>=0.4.1,<0.8`. doquet 0.7 gives ruling pages a layout for tablets and wide screens. A choice option may carry `detail`, a second line under its label; a blank or non-string `detail` used to be dropped and is now refused.
+- **jcode export writes the files jcode reads (debt 3416).** The export now writes `.jcode/mcp.json` and `.jcode/skills/<name>/` (with resources). **It no longer writes `plugin.json`, `marketplace.json` or `agents/`:** jcode 0.81.1 does not read them (owner decision, 2026-12-31). Agents, the marketplace, commands, hooks, skills with no body and MCP servers that are not started by a command are left out, and the export prints one line for each. Sites that copied `plugin.json` or `agents/` from a jcode export must read `.jcode/` instead. Exporting over an earlier export does not delete the old files.
+
+- **opencode export is checked by opencode (debt 3414).** The export keeps the flat `mcp.<name>` form, which opencode 1.17.11 accepts. Its `mcp.servers` form exits 1 in `opencode debug config`, so the change proposed in the debt is not made. The output is unchanged. A test runs `opencode debug config` on the export with an empty HOME and fails if a server is not listed. It is skipped when opencode is missing.
+- **pi export says that a package does not carry MCP servers (debt 3415).** The pi export still writes `.pi/mcp.json`, which pi reads from a trusted project. pi's docs say `pi install` does not load it. When the bundle has MCP servers, the export prints one line saying where to copy them. The statement comes from pi's docs and was not tried with pi. The files written do not change.
+
+### Fixed
+
+- **Antigravity install refuses a duplicate MCP server name (debt 3722).** Before `agy plugin install` writes anything, the install and its dry run read the Antigravity home (`~/.gemini`) and compare the bundle with it. A server name already in `config/mcp_config.json` or in another installed plugin's `mcp_config.json` refuses the install and names the file and the server, because agy then fails to start. A skill or agent with the same name is reported and does not block. Skills and agents are also compared with the user's own folders under `~/.gemini`. The bundle's own installed copy is not a clash, so reinstalling works. A file or folder that cannot be read is reported as unknown, not as clean. Only names are read; env and command values are never printed.
+- **Antigravity MCP env no longer shadows an inherited variable (debt 3417).** An env entry whose value is exactly its own placeholder (`KEY = "${KEY}"`) is left out of `mcp_config.json`, so the server inherits KEY and agy does not pass the literal text `${KEY}`. A placeholder that is renamed or embedded in other text cannot work that way, so it is kept, and the install and export print the variable's name, never a default value. Literal values are unchanged.
+- **Withheld provenance names its paths (debt 3957).** When a sidecar's sha is withheld, the warning names up to three paths for each non-zero count of mismatched, missing and extra files, and for skipped entries, e.g. `2 mismatched (a.py, b.py), 0 missing, 300 extra (out/1, out/2, out/3, +297 more)`. A path with a newline or control character is shown with its repr so the warning stays on one line, and a very long path is shortened. The counts and their order are unchanged.
+- **No warning for an empty `.mcp.json` (debt 3624).** A registration file that is empty or only whitespace is read as having no registrations and logs at DEBUG. A malformed file still logs a warning.
+- **A conflict when versions and dates disagree (debt 4674).** A ruling that is not imported is now reported as a conflict (exit 1) when it is later than the stored answer with the highest `ruling_doc_version`, and would change it, as well as when it is later than the latest-dated stored answer. Importing a stored ruling again is still skipped. What is written does not change.
+- **Probes are mixed among findings (debt 4673).** A ruling packet no longer puts every probe first. The cap and the SVG budget still select probes before findings, but probes then take slots spread evenly over the packet, derived from a sha256 of the item ids, and findings keep their order. The same items give the same order, and `sheet_only` follows that order. Owner decision, 2026-12-30: some probes go unanswered when a session stops partway through a packet.
 
 ### Upgrading
+
+The jcode export no longer writes `plugin.json`, `marketplace.json` or `agents/`, and a bundle snapshot made by an earlier version should be made again with `cisternal assets snapshot`, so that its agents reach the Antigravity export. See "Added" and "Changed" above.
 
 With doquet 0.7, `to_ruling_v2` and the ruling page refuse some blind packets that were accepted before. The error names the adapter.
 
@@ -21,13 +40,6 @@ With doquet 0.7, `to_ruling_v2` and the ruling page refuse some blind packets th
 - **More forbidden names.** `predicted_label`, `judge_reason`, `model_verdict`, `prior_verdict`, `suggested_answer`, `suggestion_text` and `agent_suggestion` are refused as keys in card data and in `labels`.
 - **Near misses.** Field names in card data are compared with separators ignored, so `suggestedLabel` and `suggested-label` are refused like `suggested_label`. Keys in `labels` still match exactly. The loose match also applies to the action names used as keys in `fields_required_for`.
 - **Empty boxes.** On a blind page the reviewed and candidate boxes are no longer filled from the card data, so every box starts empty. A blind `flow_lock` or `needs_quote` ruling can therefore be saved with empty boxes. Name the boxes in `fields_required_for` to require them: an ack answer can require the quote, an approve answer any of the three.
-
-### Fixed
-
-- **Withheld provenance names its paths (debt 3957).** When a sidecar's sha is withheld, the warning names up to three paths for each non-zero count of mismatched, missing and extra files, and for skipped entries, e.g. `2 mismatched (a.py, b.py), 0 missing, 300 extra (out/1, out/2, out/3, +297 more)`. A path with a newline or control character is shown with its repr so the warning stays on one line, and a very long path is shortened. The counts and their order are unchanged.
-- **No warning for an empty `.mcp.json` (debt 3624).** A registration file that is empty or only whitespace is read as having no registrations and logs at DEBUG. A malformed file still logs a warning.
-- **A conflict when versions and dates disagree (debt 4674).** A ruling that is not imported is now reported as a conflict (exit 1) when it is later than the stored answer with the highest `ruling_doc_version`, and would change it, as well as when it is later than the latest-dated stored answer. Importing a stored ruling again is still skipped. What is written does not change.
-- **Probes are mixed among findings (debt 4673).** A ruling packet no longer puts every probe first. The cap and the SVG budget still select probes before findings, but probes then take slots spread evenly over the packet, derived from a sha256 of the item ids, and findings keep their order. The same items give the same order, and `sheet_only` follows that order. Owner decision, 2026-12-30: some probes go unanswered when a session stops partway through a packet.
 
 ## 0.3.0 (2026-12-30)
 

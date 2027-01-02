@@ -409,3 +409,114 @@ that duplicates a published plugin; add `--prune-shadowed` to move them into
   (`claude mcp list`) — installing would otherwise create a confusing
   plugin-namespaced duplicate.
 """
+
+
+# ---------------------------------------------------------------------------
+# Antigravity name clashes (debt 3722)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class AgyClash:
+    """A name the bundle shares with an entry already in the Antigravity home."""
+
+    kind: str  # "mcp", "agent" or "skill"
+    name: str
+    where: str  # the file or directory that already holds the entry
+
+
+@dataclass(frozen=True, slots=True)
+class AgyClashReport:
+    """What a bundle shares with an Antigravity home. Built by reading only."""
+
+    mcp: tuple[AgyClash, ...] = ()  # a duplicate MCP name refuses the install
+    other: tuple[AgyClash, ...] = ()  # skills and agents are reported only
+    unknown: tuple[str, ...] = ()  # files that could not be read: not checked
+
+
+def _agy_mcp_names(path: Path, unknown: list[str]) -> set[str]:
+    """Server names in one ``mcp_config.json``. Absent or blank is empty; unreadable is unknown."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (FileNotFoundError, NotADirectoryError):
+        return set()
+    except (OSError, UnicodeDecodeError):
+        unknown.append(str(path))
+        return set()
+    if not text.strip():
+        return set()
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        data = None
+    servers = data.get("mcpServers", {}) if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        unknown.append(str(path))
+        return set()
+    return {str(name) for name in servers}
+
+
+def _agy_entries(path: Path, unknown: list[str], *, suffix: str = "") -> list[Path]:
+    """Sub-directories of *path*, or its *suffix* files. Unlistable is unknown."""
+    try:
+        if suffix:
+            return sorted(p for p in path.iterdir() if p.suffix == suffix)
+        return sorted(p for p in path.iterdir() if p.is_dir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        unknown.append(str(path))
+        return []
+
+
+def antigravity_clashes(bundle: AssetBundle, home: Path) -> AgyClashReport:
+    """Compare what the Antigravity export writes with an Antigravity *home* (``~/.gemini``).
+
+    MCP server names come from ``config/mcp_config.json`` and from each other
+    installed plugin, enabled or not; a match refuses the install. Skill and
+    agent names come from those plugins, ``config/skills/``,
+    ``antigravity-cli/skills/``, ``skills/`` and ``agents/``, and are only
+    reported. The bundle's own installed copy (``config/plugins/<name>/``) is
+    skipped, so reinstalling is not a clash. Only names are read; env and
+    command values are never returned.
+    """
+    from cisternal.export.antigravity import antigravity_agent_skips  # noqa: PLC0415
+
+    config = home / "config"
+    mcp_names = {srv.name for srv in bundle.mcp_servers}
+    left_out = {name for name, _reason in antigravity_agent_skips(bundle)}
+    agent_names = {agent.name for agent in bundle.agents} - left_out
+    skill_names = {skill.name for skill in bundle.skills if skill.body}
+    unknown: list[str] = []
+    mcp: list[AgyClash] = []
+    other: list[AgyClash] = []
+
+    def check_mcp(path: Path) -> None:
+        for name in sorted(_agy_mcp_names(path, unknown) & mcp_names):
+            mcp.append(AgyClash("mcp", name, str(path)))
+
+    def check_skills(root: Path) -> None:
+        for path in _agy_entries(root / "skills", unknown):
+            if path.name in skill_names:
+                other.append(AgyClash("skill", path.name, str(path)))
+
+    def check_agents(root: Path) -> None:
+        for path in _agy_entries(root / "agents", unknown, suffix=".md"):
+            if path.stem in agent_names:
+                other.append(AgyClash("agent", path.stem, str(path)))
+
+    check_mcp(config / "mcp_config.json")
+    for root in (config, home / "antigravity-cli", home):
+        check_skills(root)
+    check_agents(home)
+
+    for plugin_dir in _agy_entries(config / "plugins", unknown):
+        if plugin_dir.name == bundle.metadata.name:
+            continue
+        check_mcp(plugin_dir / "mcp_config.json")
+        check_agents(plugin_dir)
+        check_skills(plugin_dir)
+
+    return AgyClashReport(
+        mcp=tuple(mcp), other=tuple(other), unknown=tuple(dict.fromkeys(unknown))
+    )

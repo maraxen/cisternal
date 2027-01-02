@@ -1,8 +1,21 @@
-"""JCodeEmitter — JCode plugin format.
+"""JCodeEmitter — the files jcode 0.81.1 reads from a project-local plugin.
 
-Emits JCode plugin manifest (plugin.json), optional local marketplace catalog
-(marketplace.json), MCP configuration (.jcode/mcp.json), skills (skills/<name>/SKILL.md),
-and agents (agents/<name>.md).
+Writes:
+    ``.jcode/mcp.json``
+        ``{"mcpServers": {name: {"command", "args"?, "env"?}}}``. jcode's docs
+        name this file and the shape; jcode runs stdio (command) servers only.
+    ``.jcode/skills/<name>/SKILL.md`` (plus resources beside it)
+        One per ``bundle.skills`` entry with a non-empty body. The docs say
+        skills load from ``./.jcode/skills/<name>/SKILL.md``.
+
+Not written, by owner decision A (2026-12-31): ``plugin.json``,
+``marketplace.json`` and ``agents/``. The jcode program does not refer to
+any of them (checked as strings in jcode 0.81.1), so writing them only
+suggested that jcode reads them. Nothing else is written.
+
+``jcode_skips`` returns one line for each part of the bundle the export does
+not write (agents, the marketplace, commands, hooks, skills with no body, MCP
+servers that are not started by a command). The CLI prints those lines, so nothing is left out silently.
 
 Purity contract:
     PURE: zero I/O, zero filesystem access, no side effects.
@@ -16,92 +29,71 @@ from __future__ import annotations
 import json
 
 from cisternal.assets.bundle import AssetBundle, McpAsset
-from cisternal.export._markdown import format_agent_markdown, format_skill_markdown
+from cisternal.export._markdown import format_skill_markdown
 from cisternal.export.base import Emitter
 
-_PLUGIN_JSON_PATH = "plugin.json"
-_MARKETPLACE_JSON_PATH = "marketplace.json"
 _MCP_JSON_PATH = ".jcode/mcp.json"
+_SKILLS_DIR = ".jcode/skills"
 
 
 class JCodeEmitter(Emitter):
-    """Emit an AssetBundle as a JCode plugin directory."""
+    """Emit an AssetBundle as the files jcode reads from a project."""
 
     def emit(self, bundle: AssetBundle) -> dict[str, str]:
         files: dict[str, str] = {}
 
-        emit_agents = tuple(a for a in bundle.agents if a.body)
-        emit_skills = tuple(s for s in bundle.skills if s.body)
+        for skill in bundle.skills:
+            if skill.body:
+                files[f"{_SKILLS_DIR}/{skill.name}/SKILL.md"] = format_skill_markdown(skill)
+                for resource_path, content in skill.resources:
+                    files[f"{_SKILLS_DIR}/{skill.name}/{resource_path}"] = content
 
-        plugin_obj: dict[str, object] = {
-            "name": bundle.metadata.name,
-            "version": bundle.metadata.version,
-            "description": bundle.metadata.description or "",
-        }
-
-        if emit_skills:
-            plugin_obj["skills"] = [s.name for s in emit_skills]
-        if emit_agents:
-            plugin_obj["agents"] = [a.name for a in emit_agents]
-
-        mcp_servers_obj: dict[str, object] = {}
-        if bundle.mcp_servers:
-            mcp_servers_obj = {
-                srv.name: _mcp_server_obj(srv) for srv in bundle.mcp_servers
-            }
-            plugin_obj["mcpServers"] = mcp_servers_obj
-
-        files[_PLUGIN_JSON_PATH] = json.dumps(plugin_obj, sort_keys=True, indent=2)
-
-        for agent in emit_agents:
-            files[f"agents/{agent.name}.md"] = format_agent_markdown(agent)
-
-        for skill in emit_skills:
-            files[f"skills/{skill.name}/SKILL.md"] = format_skill_markdown(skill)
-            for resource_path, content in skill.resources:
-                files[f"skills/{skill.name}/{resource_path}"] = content
-
-        if bundle.mcp_servers:
-            mcp_obj = {"mcpServers": mcp_servers_obj}
+        servers = [srv for srv in bundle.mcp_servers if _is_stdio(srv)]
+        if servers:
+            mcp_obj = {"mcpServers": {srv.name: _mcp_server_obj(srv) for srv in servers}}
             files[_MCP_JSON_PATH] = json.dumps(mcp_obj, sort_keys=True, indent=2)
-
-        if bundle.marketplace is not None:
-            owner: dict[str, str] = {
-                "name": bundle.marketplace.owner_name or bundle.metadata.name,
-            }
-            if bundle.marketplace.owner_email:
-                owner["email"] = bundle.marketplace.owner_email
-            if bundle.marketplace.owner_url:
-                owner["url"] = bundle.marketplace.owner_url
-            marketplace_obj = {
-                "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-                "name": bundle.marketplace.name,
-                "description": bundle.metadata.description or "",
-                "owner": owner,
-                "plugins": [
-                    {
-                        "name": bundle.metadata.name,
-                        "description": bundle.metadata.description or "",
-                        "version": bundle.metadata.version,
-                        "source": "./",
-                    }
-                ],
-            }
-            files[_MARKETPLACE_JSON_PATH] = json.dumps(
-                marketplace_obj, sort_keys=True, indent=2
-            )
 
         return files
 
 
+def jcode_skips(bundle: AssetBundle) -> list[str]:
+    """One line per part of *bundle* that the jcode export does not write.
+
+    Pure and never raises. The reason is given for each line.
+    """
+    lines: list[str] = []
+    for agent in bundle.agents:
+        lines.append(f"left out agent {agent.name}: jcode reads no agent files")
+    if bundle.marketplace is not None:
+        lines.append("left out marketplace: jcode does not read marketplace.json")
+    for skill in bundle.skills:
+        if not skill.body:
+            lines.append(f"left out skill {skill.name}: no body")
+    for srv in bundle.mcp_servers:
+        if not _is_stdio(srv):
+            why = "it is a URL" if srv.command else "no command"
+            lines.append(
+                f"left out MCP server {srv.name}: {why} (jcode runs stdio servers only)"
+            )
+    for command in bundle.commands:
+        lines.append(f"left out command {command.name}: the jcode export writes no commands")
+    for hook in bundle.hook_specs:
+        lines.append(
+            f"left out hook {hook.event} {hook.script}: the jcode export writes no hooks"
+        )
+    return lines
+
+
+def _is_stdio(srv: McpAsset) -> bool:
+    """True when the server is started by a command rather than reached by URL."""
+    return bool(srv.command) and not srv.command[0].startswith(("http://", "https://"))
+
+
 def _mcp_server_obj(srv: McpAsset) -> dict[str, object]:
     command = srv.command
-    obj: dict[str, object] = {
-        "command": command[0] if command else "",
-    }
+    obj: dict[str, object] = {"command": command[0]}
     if len(command) > 1:
         obj["args"] = list(command[1:])
     if srv.env:
         obj["env"] = dict(srv.env)
     return obj
-
